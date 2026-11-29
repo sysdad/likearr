@@ -712,3 +712,21 @@ def test_a_song_with_no_artist_of_its_own_is_named_by_its_album_artist_or_by_tit
 
     assert labels["liked:t1"][0] == "Adele - Hello"
     assert labels["liked:t2"][0] == "Untitled"
+
+
+def test_the_existing_albums_cells_carry_their_column_names_for_the_phone_layout() -> None:
+    existing = {
+        "claim": [{"Album": "21", "Artist": "Adele", "why": "you saved the album"}],
+        "rest": [{"Album": "Help!", "Artist": "The Beatles", "rg": RG1, "held": "a lookup failed"}],
+        "held": 1,
+    }
+    html = (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_existing_albums.html")
+        .render(review={"existing": existing}, meta={"id": "j"})
+    )
+
+    assert '<td data-label="Wanted because">you saved the album</td>' in html
+    assert '<td class="note" data-label="Keep" title="a lookup failed">Held</td>' in html
+    # text and the held note in one element, so the phone grid keeps them together
+    assert '<td data-label="Artist"><span>The Beatles <span class="note">(a lookup failed)</span></span></td>' in html
