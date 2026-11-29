@@ -220,6 +220,11 @@ table.plan-rows td { font-size: var(--t-sm); }
 .plan-counts .what { color: var(--muted); font-size: var(--t-sm); }
 /* On a phone each plan row is a small card: each value beside its column name, the action last. */
 @media (max-width: 40rem) {
+  /* The counts as compact two-up tiles: number and label on one line, so the plan starts on screen. */
+  .plan-counts { grid-template-columns: 1fr 1fr; gap: var(--s1); }
+  .plan-counts .card { padding: var(--s2) var(--s3); display: flex; gap: var(--s2); align-items: baseline; }
+  .plan-counts .n { font-size: var(--t-lg); display: inline; }
+  .plan-counts .what { font-size: var(--t-xs); line-height: 1.3; }
   table.plan-rows, table.plan-rows tbody { display: block; }
   table.plan-rows thead { display: none; }
   table.plan-rows tr { display: flex; flex-direction: column; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
