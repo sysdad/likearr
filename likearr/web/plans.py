@@ -438,12 +438,19 @@ def intent_labels(snapshot: SourceSnapshot) -> dict[str, tuple[str, Reason]]:
 def _unresolved(
     item: Any, labels: Mapping[str, tuple[str, Reason]], playlist_names: Mapping[str, str]
 ) -> dict[str, str]:
+    """A "Not found" row. One that names a release (Lidarr has the artist but not this album) is
+    called by that release; otherwise by the Spotify item behind it."""
     why = getattr(item, "detail", "") or str(getattr(item, "status", ""))
     named = labels.get(item.intent_key)
-    if named is None:
-        return {"What": item.intent_key, "From": "", "Why": why}
-    title, reason = named
-    return {"What": title, "From": describe_reasons({reason}, playlist_names), "Why": why}
+    rg = getattr(item, "release_group", None)
+    if rg is not None and getattr(item, "step", "").startswith("lidarr:"):
+        what = f"{rg.artist_name} - {rg.title}" if rg.artist_name else rg.title
+    elif named is not None:
+        what = named[0]
+    else:
+        what = item.intent_key
+    source = describe_reasons({named[1]}, playlist_names) if named is not None else ""
+    return {"What": what, "From": source, "Why": why}
 
 
 def section_rows(

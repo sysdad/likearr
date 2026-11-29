@@ -672,3 +672,43 @@ def test_every_plan_cell_carries_its_column_name_for_the_phone_layout() -> None:
     assert '<td data-label="Release">Revolver (album, 1966)</td>' in html
     assert '<td data-label="Artist">The Beatles</td>' in html
     assert '<td class="row-action"><form' in html
+
+
+def test_a_not_found_row_for_a_release_lidarr_lacks_is_named_by_that_release() -> None:
+    from likearr.web.plans import intent_labels
+    from tests.unit.fakes import rg, snapshot, spotify_album, track_intent
+
+    song = track_intent("Hello", spotify_album("25", artists=("Adele",)), spotify_id="t-hello", artists=())
+    diff = _diff()
+    diff.unmapped[:] = [
+        Resolution(
+            intent_key="liked:t-hello",
+            status=ResolutionStatus.UNMAPPED,
+            release_group=rg(RG1, "25", artist_name="Adele"),
+            step="lidarr:missing-release-group",
+            detail="Lidarr has 'Adele' but no album with that release group",
+        )
+    ]
+
+    row = section_rows(
+        diff, "unmapped", artist_names={}, playlist_names={}, intents=intent_labels(snapshot(tracks=[song]))
+    )[0]
+
+    assert (row["What"], row["From"]) == ("Adele - 25", "a liked song")
+
+
+def test_a_song_with_no_artist_of_its_own_is_named_by_its_album_artist_or_by_title_alone() -> None:
+    from likearr.web.plans import intent_labels
+    from tests.unit.fakes import snapshot, spotify_album, track_intent
+
+    snap = snapshot(
+        tracks=[
+            track_intent("Hello", spotify_album("25", artists=("Adele",)), spotify_id="t1", artists=()),
+            track_intent("Untitled", spotify_album("Bootleg", artists=()), spotify_id="t2", artists=()),
+        ]
+    )
+
+    labels = intent_labels(snap)
+
+    assert labels["liked:t1"][0] == "Adele - Hello"
+    assert labels["liked:t2"][0] == "Untitled"
