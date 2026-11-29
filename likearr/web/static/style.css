@@ -218,6 +218,22 @@ table.plan-rows td { font-size: var(--t-sm); }
 .plan-counts .n { font-size: var(--t-xl); font-weight: 650; display: block; }
 .plan-counts .n.zero { color: var(--muted); }
 .plan-counts .what { color: var(--muted); font-size: var(--t-sm); }
+/* On a phone each plan row is a small card: each value beside its column name, the action last. */
+@media (max-width: 40rem) {
+  table.plan-rows, table.plan-rows tbody { display: block; }
+  table.plan-rows thead { display: none; }
+  table.plan-rows tr { display: block; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+  table.plan-rows tr:last-child { border-bottom: 0; }
+  /* A cell holds one text run or one element, so the label and the value are its two grid cells. */
+  table.plan-rows td { display: block; border-bottom: 0; padding: 2px var(--s3); }
+  table.plan-rows td[data-label] { display: grid; grid-template-columns: 6rem 1fr; gap: var(--s3); }
+  table.plan-rows td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; padding-top: .15em; }
+  table.plan-rows td.row-action { padding-top: var(--s2); }
+  table.plan-rows td[data-label] > input { justify-self: start; }
+  table.plan-rows td:is([data-label="Release"], [data-label="Album"], [data-label="What"], [data-label="Single"]),
+  table.plan-rows tr > td:first-child[data-label="Artist"] { font-weight: 600; }
+  table.plan-rows td.row-action form { margin: 0; }
+}
 
 @media (max-width: 40rem) {
   main { padding: var(--s4) var(--s3) var(--s6); }

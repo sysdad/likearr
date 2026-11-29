@@ -14,7 +14,7 @@
   <div class="table-wrap"><table class="plan-rows">
     <thead><tr>{% for c in ctx.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
     <tbody>
-    {% for row in ctx.rows %}<tr>{% for c in ctx.columns %}<td>{% set href = row.get("_href:" ~ c) %}{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ row[c] }}</a>{% else %}{{ row[c] }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+    {% for row in ctx.rows %}<tr>{% for c in ctx.columns %}<td data-label="{{ c }}">{% set href = row.get("_href:" ~ c) %}{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ row[c] }}</a>{% else %}{{ row[c] }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
     </tbody>
   </table></div>
   {% if ctx.capped %}<p class="note">Showing {{ ctx.rows | length }} of {{ ctx.total }}. <a href="/runs/{{ run_changes.run_id }}">Show all &rarr;</a></p>{% endif %}

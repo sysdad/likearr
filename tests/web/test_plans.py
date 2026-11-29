@@ -292,7 +292,7 @@ def test_a_saved_album_that_moved_to_a_release_in_this_plan_says_so_in_plain_tex
             pages=1,
         )
     )
-    why_cell = html.split("<td>")[-1]
+    why_cell = html.split("<td ")[-1]
     assert "Tease Me (album, 1992)" in why_cell and "<a" not in why_cell
 
 
@@ -632,3 +632,43 @@ def test_a_profile_widening_says_what_happens_to_monitor_new_albums_when_it_goes
         "not monitored; albums already monitored stay monitored."
     )
     assert rows[1]["Why"] == "a live album"
+
+
+def test_a_not_found_row_names_the_song_album_or_artist_and_where_it_came_from() -> None:
+    from likearr.web.plans import intent_labels
+    from tests.unit.fakes import album_intent, artist_intent, snapshot, spotify_album, track_intent
+
+    help_album = spotify_album("Help!", spotify_id="al-help", artists=("The Beatles",))
+    snap = snapshot(
+        tracks=[track_intent("Yesterday", help_album, spotify_id="t-yesterday", artists=("The Beatles",))],
+        albums=[album_intent(spotify_album("Awesome Mix", spotify_id="al-mix", artists=("Various Artists",)))],
+        artists=[artist_intent("Bon Iver", spotify_id="ar-bon")],
+    )
+    diff = _diff()
+    diff.unmapped[:] = [
+        Resolution(intent_key=key, status=ResolutionStatus.UNMAPPED, detail="no match")
+        for key in ("liked:t-yesterday", "saved:al-mix", "followed:ar-bon", "liked:gone")
+    ]
+
+    rows = section_rows(diff, "unmapped", artist_names={}, playlist_names={}, intents=intent_labels(snap))
+
+    assert [(r["What"], r["From"]) for r in rows] == [
+        ("The Beatles - Yesterday", "a liked song"),
+        ("Various Artists - Awesome Mix", "you saved the album"),
+        ("Bon Iver", "you follow the artist"),
+        ("liked:gone", ""),  # not in the last run's snapshot: the key is all there is
+    ]
+    assert all(r["Why"] == "no match" for r in rows)
+
+
+def test_every_plan_cell_carries_its_column_name_for_the_phone_layout() -> None:
+    row = {"Release": "Revolver (album, 1966)", "Artist": "The Beatles", "_release": RG1}
+    html = (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_section.html")
+        .render(section={"name": "monitor"}, rows=[row], columns=["Release", "Artist"], job_id="j", pages=1)
+    )
+
+    assert '<td data-label="Release">Revolver (album, 1966)</td>' in html
+    assert '<td data-label="Artist">The Beatles</td>' in html
+    assert '<td class="row-action"><form' in html

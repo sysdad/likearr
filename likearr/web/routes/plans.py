@@ -11,7 +11,7 @@ import json
 import logging
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -25,7 +25,7 @@ from likearr.core.adopt import choose
 from likearr.core.cron import next_fire
 from likearr.core.explain import deniable, deny_note, release_label
 from likearr.fsio import write_atomic
-from likearr.models import Diff, HealthRecord, ResolutionStatus
+from likearr.models import Diff, HealthRecord, Reason, ResolutionStatus
 from likearr.shell.adopt_io import ExistingAlbums, read_existing
 from likearr.shell.diff_io import DiffFileError, diff_summary
 from likearr.shell.last_run import facts_path
@@ -43,6 +43,7 @@ from likearr.web.plans import (
     applied_since,
     apply_ended,
     describe_reasons,
+    intent_labels,
     on_disk_labels,
     plan_state,
     plan_token_of_file,
@@ -194,6 +195,8 @@ class _RowNames:
     on_disk: dict[str, str] | None = None
     """Release group to "12 files on disk (stay where they are)", for the unmonitor rows."""
     counting: bool = False
+    intents: dict[str, tuple[str, Reason]] = field(default_factory=dict)
+    """Reason key to "Artist - Title" and its reason, from the last run (`intent_labels`)."""
 
 
 # ---------------------------------------------------------------- after a check: files, then names
@@ -290,7 +293,9 @@ def _names(web: _Web, config: Config, diff: Diff, plan_id: str = "") -> _RowName
     desired_reasons: dict[str, str] = {}
     live: frozenset[str] | None = None
     unmatched: frozenset[str] = frozenset()
+    intents: dict[str, tuple[str, Reason]] = {}
     if last is not None:
+        intents = intent_labels(last.snapshot)
         for release in last.desired.releases.values():
             rg = release.release_group
             labels[rg.mbid] = release_label(
@@ -328,6 +333,7 @@ def _names(web: _Web, config: Config, diff: Diff, plan_id: str = "") -> _RowName
         where=where,
         on_disk=on_disk,
         counting=counting,
+        intents=intents,
     )
 
 
@@ -340,6 +346,7 @@ def _section_context(diff: Diff, name: str, names: _RowNames, job_id: str, query
         release_titles=names.titles,
         where=names.where,
         on_disk=names.on_disk,
+        intents=names.intents,
     )
     shown, matched, pages = select_rows(rows, query=query, page=page)
     return {

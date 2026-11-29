@@ -928,3 +928,32 @@ def test_a_plan_whose_apply_was_refused_or_cut_off_no_longer_offers_apply(
     assert applied.status_code == 409
     if "partly changed" not in why:
         assert "partly changed" not in review
+
+
+def test_the_plan_names_what_was_not_found_from_the_last_run(
+    client: TestClient, planned_diff: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from likearr.models import Resolution, ResolutionStatus
+    from likearr.shell.diff_io import read_diff, write_diff
+    from likearr.web.context import _Web
+    from tests.unit.fakes import spotify_album, track_intent
+    from tests.web.test_unmatched import _last
+
+    diff = read_diff(planned_diff)
+    diff.unmapped[:] = [Resolution("liked:t-yesterday", ResolutionStatus.UNMAPPED, detail="no release group found")]
+    write_diff(diff, planned_diff)
+    song = track_intent(
+        "Yesterday",
+        spotify_album("Help!", artists=("The Beatles",)),
+        spotify_id="t-yesterday",
+        artists=("The Beatles",),
+    )
+    monkeypatch.setattr(_Web, "last_run", lambda self, path: _last(tracks=[song]))
+    _login(client)
+    job_id = _start_plan(client)
+
+    page = client.get(f"/plan/{job_id}").text
+
+    assert '<td data-label="What">The Beatles - Yesterday</td>' in page
+    assert '<td data-label="From">a liked song</td>' in page
+    assert "liked:t-yesterday" not in page

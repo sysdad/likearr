@@ -11,6 +11,16 @@ descriptions, not here. Future releases go back to the fuller `Added` / `Changed
 
 ## [Unreleased]
 
+### Changed
+
+- **Review changes reads on a phone.** Each plan row is a small card with its column names, so
+  release names and the "Not this one" button no longer squeeze into narrow columns.
+
+### Fixed
+
+- **Review changes names what wasn't found.** A "Not found" row shows the song, album or artist
+  and where it came from ("The Beatles - Yesterday", "a liked song") instead of its Spotify key.
+
 ## [0.5.4]
 
 ### Added

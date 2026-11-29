@@ -37,6 +37,7 @@ from likearr.models import (
     Reason,
     ReasonKind,
     Resolution,
+    SourceSnapshot,
 )
 from likearr.playlist_names import playlist_url
 from likearr.web.jobs import JobMeta, JobState
@@ -51,6 +52,7 @@ __all__ = [
     "apply_ended",
     "describe_reasons",
     "describe_step",
+    "intent_labels",
     "plan_state",
     "plan_token",
     "plan_token_of_file",
@@ -418,10 +420,30 @@ def _artist(mbid: str, names: Mapping[str, str]) -> str:
     return names.get(mbid, mbid)
 
 
-def _unresolved(item: Any) -> dict[str, str]:
-    what = item.intent_key
+def intent_labels(snapshot: SourceSnapshot) -> dict[str, tuple[str, Reason]]:
+    """Each Spotify item's reason key to "Artist - Title" and its reason, from a run's snapshot:
+    what a "Not found" row is called instead of its bare key."""
+    out: dict[str, tuple[str, Reason]] = {}
+    for t in snapshot.tracks:
+        artists = t.artist_names or t.album.artist_names
+        out.setdefault(t.reason.key, (f"{artists[0]} - {t.name}" if artists else t.name, t.reason))
+    for a in snapshot.albums:
+        artists = a.album.artist_names
+        out.setdefault(a.reason.key, (f"{artists[0]} - {a.album.name}" if artists else a.album.name, a.reason))
+    for f in snapshot.artists:
+        out.setdefault(f.reason.key, (f.name, f.reason))
+    return out
+
+
+def _unresolved(
+    item: Any, labels: Mapping[str, tuple[str, Reason]], playlist_names: Mapping[str, str]
+) -> dict[str, str]:
     why = getattr(item, "detail", "") or str(getattr(item, "status", ""))
-    return {"What": what, "Why": why}
+    named = labels.get(item.intent_key)
+    if named is None:
+        return {"What": item.intent_key, "From": "", "Why": why}
+    title, reason = named
+    return {"What": title, "From": describe_reasons({reason}, playlist_names), "Why": why}
 
 
 def section_rows(
@@ -433,10 +455,12 @@ def section_rows(
     release_titles: Mapping[str, str] | None = None,
     where: Whereabouts | None = None,
     on_disk: Mapping[str, str] | None = None,
+    intents: Mapping[str, tuple[str, Reason]] | None = None,
 ) -> list[dict[str, str]]:
     """One section of `diff` as rows of plain-language columns, in the diff's own order.
 
     `on_disk` (`on_disk_labels`) adds the unmonitor rows' "On disk" column; ``None``, no column.
+    `intents` (`intent_labels`) names the "Not found" rows; a key it lacks is shown as it is.
 
     A key starting with ``_`` is not a column. ``_href:<Column>`` makes that column's cell a link;
     ``_release`` carries what a monitor row's "Not this one" needs, and is set only where the
@@ -540,7 +564,7 @@ def section_rows(
     if name == "pending":
         return [_pending(p) for p in diff.pending]
     if name == "unmapped":
-        return [_unresolved(u) for u in diff.unmapped]
+        return [_unresolved(u, intents or {}, playlist_names) for u in diff.unmapped]
     raise KeyError(name)
 
 
