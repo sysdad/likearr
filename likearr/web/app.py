@@ -543,8 +543,8 @@ def _collision_actions(
     - ``accept``: the apply confirm of the newest check that is still reviewable and reports this
       collision, with `--accept-health` ticked. Empty when there is none: "Check again" makes one.
     - ``releases``: what the last run wanted of the skipped artist, ``(release group, title)``,
-      each with "Not this one" - the Look up deny flow, which checks the last run wanted it. Only a
-      release "Not this one" can stop (`deniable`): one a saved album wants is left out.
+      each with "Never monitor" - the Look up deny flow, which checks the last run wanted it. Only a
+      release "Never monitor" can stop (`deniable`): one a saved album wants is left out.
     """
     newest: tuple[JobMeta, Diff] | None = None
     for meta in web.runner.jobs():
@@ -718,7 +718,7 @@ def _lookup_view(data: Mapping[str, Any]) -> dict[str, Any]:
     """A Look up report as the page renders it, from the last run or a live check's output alike.
 
     Everything that lands in an href is checked here: links are https only, a Lidarr path is an
-    artist or album MBID path, and "Not this one" gets only an MBID. A card with no headline leads
+    artist or album MBID path, and "Never monitor" gets only an MBID. A card with no headline leads
     with its text.
     """
     cards: list[dict[str, Any]] = []
@@ -1107,7 +1107,7 @@ def explain_form(request: Request) -> Response:
 
 
 async def explain_deny(request: Request) -> Response:
-    """ "Not this one" on a Look up card: refuse a release the last run wanted, the same way the
+    """ "Never monitor" on a Look up card: refuse a release the last run wanted, the same way the
     plan review's button does (`_deny`)."""
     web = _web(request)
     form = await request.form(max_files=0, max_fields=4)
@@ -1132,7 +1132,7 @@ async def explain_deny(request: Request) -> Response:
     reasons = [reason for r in wanted for reason in r.reasons]
     if not deniable(reasons):
         # A saved album or a hand-kept release: refusing it would change nothing.
-        request.session["flash"] = f"Not this one can't stop that release: {deny_note(reasons)}"
+        request.session["flash"] = f"Never monitor can't stop that release: {deny_note(reasons)}"
         return RedirectResponse(back, status_code=303)
     return _deny(request, web, release)
 

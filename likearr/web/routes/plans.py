@@ -1,5 +1,5 @@
 """Check for changes and Apply changes: the plan pages' routes - starting a dry run, reviewing
-its plan section by section, applying it, and "Not this one".
+its plan section by section, applying it, and "Never monitor".
 
 Split out of `likearr.web.app`; `create_app` mounts `ROUTES` where these routes always
 stood in its list, and passes `AFTER` to `_Web` for the file count and names after a check.
@@ -667,7 +667,7 @@ async def plan_apply(request: Request) -> Response:
 
 
 async def plan_deny(request: Request) -> Response:
-    """ "Not this one": add a release group to `[rules] deny_releases`, through the settings confirm.
+    """ "Never monitor": add a release group to `[rules] deny_releases`, through the settings confirm.
 
     The change goes through the same validated write as any settings save, and its second confirm
     (a refused release re-resolves the songs that landed on it). It never re-plans by itself:
@@ -687,7 +687,7 @@ async def plan_deny(request: Request) -> Response:
     if not deniable(reasons):
         # The button is not drawn on such a row; a stale page or a hand-made post still
         # must not write a refusal that changes nothing.
-        request.session["flash"] = f"Not this one can't stop {release}: {deny_note(reasons)}"
+        request.session["flash"] = f"Never monitor can't stop {release}: {deny_note(reasons)}"
         return RedirectResponse(f"/plan/{found[0].id}", status_code=303)
     return _deny(request, web, release)
 

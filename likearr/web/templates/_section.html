@@ -4,7 +4,7 @@
     <thead><tr>{% for c in columns %}<th>{{ c }}</th>{% endfor %}{% if section.name == "monitor" %}<th></th>{% endif %}</tr></thead>
     <tbody>
     {% for row in rows %}<tr{% if row._id %} id="{{ row._id }}"{% endif %}>{% for c in columns %}<td data-label="{{ c }}">{% set href = row.get("_href:" ~ c) %}{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ row[c] }}</a>{% else %}{{ row[c] }}{% endif %}</td>{% endfor %}
-      {% if row._release %}<td class="row-action"><form method="post" action="/plan/{{ job_id }}/deny"><input type="hidden" name="release" value="{{ row._release }}"><button type="submit" title="Never monitor this release: add it to [rules] deny_releases">Not this one</button></form></td>{% elif row._deny_note %}<td class="note row-action">{{ row._deny_note }}</td>{% endif %}
+      {% if row._release %}<td class="row-action"><form method="post" action="/plan/{{ job_id }}/deny"><input type="hidden" name="release" value="{{ row._release }}"><button type="submit" title="Never monitor this release: add it to [rules] deny_releases">Never monitor</button></form></td>{% elif row._deny_note %}<td class="note row-action">{{ row._deny_note }}</td>{% endif %}
     </tr>{% endfor %}
     </tbody>
   </table>

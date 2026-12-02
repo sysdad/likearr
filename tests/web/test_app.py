@@ -2863,7 +2863,7 @@ def test_a_superseded_plan_cannot_be_applied(client: TestClient, data_dir: Path,
     assert 'name="plan_token"' not in page
 
 
-# ---------------------------------------------------------------- "Not this one"
+# ---------------------------------------------------------------- "Never monitor"
 
 
 def test_not_this_one_refuses_the_release_through_the_settings_confirm(
@@ -3339,7 +3339,7 @@ def test_a_live_check_card_has_no_not_this_one(client: TestClient) -> None:
     job_id = client.post("/explain", data={"query": "Jungle"}, follow_redirects=False).headers["location"][6:]
     final = _wait_for_job(client, job_id)
 
-    assert "Not this one" not in final
+    assert "Never monitor" not in final
 
 
 # ---------------------------------------------------------------- files on disk behind an unmonitor
@@ -3422,7 +3422,7 @@ def test_a_collision_card_offers_check_again_and_not_this_one_for_each_wanted_re
 def test_a_collision_card_offers_no_not_this_one_for_a_saved_album(
     client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The card lists only releases "Not this one" can stop."""
+    """The card lists only releases "Never monitor" can stop."""
     _collision_on_status(data_dir, monkeypatch)
     release = _record_saved_last_run(data_dir)
     _login(client)

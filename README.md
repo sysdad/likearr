@@ -191,10 +191,10 @@ Spotify** in Settings, then refresh the playlist list.
 ## Changing things in Lidarr by hand
 
 - **You don't want a release likearr monitored.** Unmonitoring it in Lidarr is undone on the next
-  run. Use **Not this one** on the plan row or the Look up card, or unlike the song on Spotify. For
+  run. Use **Never monitor** on the plan row or the Look up card, or unlike the song on Spotify. For
   a saved album, unsave it on Spotify.
 - **You don't want Lidarr searching an artist.** Unfollow them, unlike their songs and unsave their
-  albums on Spotify, or use Not this one on each release.
+  albums on Spotify, or use Never monitor on each release.
 - **You want to keep a release after you unlike it.** Let likearr unmonitor it, then monitor it
   again in Lidarr. From then on it's yours and likearr leaves it alone.
 

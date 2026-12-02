@@ -1,6 +1,6 @@
 {# A Look up report: one card per match - the headline, a status pill, a few labelled facts, small
    actions, and the rest in "Details". Every href was checked where the report was read
-   (`_lookup_view`): https links, a Lidarr artist/album path, an MBID for "Not this one". #}
+   (`_lookup_view`): https links, a Lidarr artist/album path, an MBID for "Never monitor". #}
 {% set cards = report.summary %}
 {% if cards or report.left_out %}
 <p class="note result-count">{% if cards %}{{ cards | length }} match{{ "" if cards | length == 1 else "es" }}.{% endif %} {{ report.more_note }}</p>
@@ -14,7 +14,7 @@
     <div class="card-actions">
       {% for link in item.links %}<a class="button small" href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{{ link.label[:1] | upper }}{{ link.label[1:] }}</a>{% endfor %}
       {% if lidarr_url and item.lidarr_path %}<a class="button small" href="{{ lidarr_url }}{{ item.lidarr_path }}" target="_blank" rel="noopener noreferrer">Open in Lidarr</a>{% endif %}
-      {% if deny and item.release %}<form method="post" action="/explain/deny" class="inline"><input type="hidden" name="release" value="{{ item.release }}"><input type="hidden" name="query" value="{{ query }}"><button type="submit" class="small" title="Never monitor this release: add it to [rules] deny_releases (you confirm first)">Not this one</button></form>{% endif %}
+      {% if deny and item.release %}<form method="post" action="/explain/deny" class="inline"><input type="hidden" name="release" value="{{ item.release }}"><input type="hidden" name="query" value="{{ query }}"><button type="submit" class="small" title="Never monitor this release: add it to [rules] deny_releases (you confirm first)">Never monitor</button></form>{% endif %}
     </div>
     {% endif %}
     {% if item.detail %}<details><summary>Details</summary><pre class="answer">{{ item.detail }}</pre></details>{% endif %}

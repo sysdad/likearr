@@ -470,7 +470,7 @@ def section_rows(
     `intents` (`intent_labels`) names the "Not found" rows; a key it lacks is shown as it is.
 
     A key starting with ``_`` is not a column. ``_href:<Column>`` makes that column's cell a link;
-    ``_release`` carries what a monitor row's "Not this one" needs, and is set only where the
+    ``_release`` carries what a monitor row's "Never monitor" needs, and is set only where the
     button would work (`deniable`); ``_deny_note`` says where the choice lives instead.
     """
     if name == "add_artists":

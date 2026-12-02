@@ -197,7 +197,7 @@ REASONS: tuple[Reason, ...] = (
     ),
     Reason(
         "denied",
-        "Left out: you chose Not this one",
+        "Left out: you chose Never monitor",
         "The release is in your refused releases.",
         setting="rules.deny_releases",
     ),

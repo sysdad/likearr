@@ -1,5 +1,5 @@
 """The Plans routes end to end (`likearr.web.routes.plans`): the Check for changes page, a dry
-run and its review, applying it, "Not this one" and the files-on-disk column.
+run and its review, applying it, "Never monitor" and the files-on-disk column.
 
 Split out of `test_app.py` with the routes themselves; the shared fixtures are in
 `conftest.py`, the fake CLI and the other shared helpers in `app_support.py`.
@@ -396,7 +396,7 @@ def test_a_stale_apply_is_a_message_with_a_way_forward(
     assert "Failed" not in final
 
 
-# ---------------------------------------------------------------- "Not this one"
+# ---------------------------------------------------------------- "Never monitor"
 
 
 def test_not_this_one_refuses_a_value_that_is_no_release(client: TestClient, planned_diff: Path) -> None:
