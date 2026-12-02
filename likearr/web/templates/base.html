@@ -18,21 +18,18 @@
   <header>
     {% block nav %}
     {% from "_macros.html" import nav_link %}
-    <nav>
-      <div class="nav-links">
-        <a href="/" class="brand"><img src="/static/icon.svg" alt="" class="brand-mark" aria-hidden="true">likearr</a>
-        {{ nav_link(request, "/", "Status", none) }}
-        {{ nav_link(request, "/plan", "Review changes", ("/plan/",)) }}
-        {{ nav_link(request, "/explain", "Look up", none) }}
-        {{ nav_link(request, "/unmatched", "Not added", none) }}
-        {% if cleanup_enabled %}{{ nav_link(request, "/prune", "Clean up", ("/prune/",)) }}{% endif %}
-        {{ nav_link(request, "/jobs", "Jobs", ("/jobs/",)) }}
-        {{ nav_link(request, "/settings", "Settings", ("/settings/",)) }}
-      </div>
-      <div class="nav-right">
-        {% with oob = False %}{% include "_nav_running.html" %}{% endwith %}
-        <form method="post" action="/logout" class="logout"><button type="submit" class="small">Log out</button></form>
-      </div>
+    <nav aria-label="likearr">
+      <a href="/" class="brand"><img src="/static/icon.svg" alt="" class="brand-mark" aria-hidden="true"><span>likearr</span></a>
+      {{ nav_link(request, "/", "Status", none) }}
+      {{ nav_link(request, "/plan", "Review", ("/plan/",), review_waiting) }}
+      {{ nav_link(request, "/explain", "Look up", none) }}
+      {{ nav_link(request, "/unmatched", "Not added", none) }}
+      {% if cleanup_enabled %}{{ nav_link(request, "/prune", "Clean up", ("/prune/",)) }}{% endif %}
+      <span class="spacer"></span>
+      {% with oob = False %}{% include "_nav_running.html" %}{% endwith %}
+      {{ nav_link(request, "/jobs", "Jobs", ("/jobs/",)) }}
+      {{ nav_link(request, "/settings", "Settings", ("/settings/",)) }}
+      <form method="post" action="/logout" class="logout"><button type="submit" class="text">Log out</button></form>
     </nav>
     {% endblock %}
   </header>

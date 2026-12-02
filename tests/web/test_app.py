@@ -2957,32 +2957,52 @@ def test_a_reviewable_plan_survives_twenty_jobs_after_it_and_still_applies(
 # ---------------------------------------------------------------- UI design pass
 
 
+def _nav(page: str) -> str:
+    return page[page.index("<nav") : page.index("</nav>")]
+
+
+def _nav_links(nav: str) -> list[tuple[str, str]]:
+    """Each nav link as (href, its visible text): tags and the count badge's number stripped."""
+    nav = re.sub(r'<span class="count".*?</span>', "", nav)
+    links = re.findall(r'<a href="([^"]+)"[^>]*>(.*?)</a>', nav, flags=re.S)
+    return [(href, re.sub(r"<[^>]+>", "", inner).strip()) for href, inner in links]
+
+
 def test_the_nav_says_what_each_page_is_for_and_marks_the_current_one(client: TestClient) -> None:
     _login(client)
 
     page = client.get("/plan").text
 
-    nav = page[page.index("<nav>") : page.index("</nav>")]
-    # The brand link now also carries the decorative icon.svg mark ahead of its text.
-    labels = re.findall(r'<a href="([^"]+)"[^>]*>(?:<img[^>]*>)?([^<]+)</a>', nav)
-    assert labels == [
+    nav = _nav(page)
+    assert _nav_links(nav) == [
         ("/", "likearr"),
         ("/", "Status"),
-        ("/plan", "Review changes"),
+        ("/plan", "Review"),
         ("/explain", "Look up"),
         ("/unmatched", "Not added"),
         ("/prune", "Clean up"),
         ("/jobs", "Jobs"),
         ("/settings", "Settings"),
     ]
-    assert '<a href="/plan" aria-current="page">Review changes</a>' in nav
+    assert '<a href="/plan" aria-current="page">Review ' in nav
 
 
-def test_a_running_job_stays_grouped_with_log_out_not_among_the_page_links(
+def test_the_nav_counts_the_changes_a_waiting_check_found(client: TestClient, data_dir: Path) -> None:
+    _login(client)
+    counts = {"monitored": 8, "unmonitored": 2, "added": 2}
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - 60, dry_run=True, counts=counts), None)
+
+    nav = _nav(client.get("/jobs").text)
+
+    assert '<a href="/plan">Review <span class="count" aria-label="12 waiting">12</span></a>' in nav
+
+
+def test_the_nav_is_one_row_with_the_running_job_beside_log_out(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A long job title must never push Log out onto its own row: the running indicator
-    renders compact, inside the right-hand group with Log out, with the full name in `title`."""
+    """The running indicator renders compact, in the nav's right-hand end with Log out, with the
+    full name in `title`."""
     monkeypatch.setenv("FAKE_RUN_SLEEP", "1")
     _login(client)
     started = client.post("/plan", data={}, follow_redirects=False)
@@ -2990,8 +3010,8 @@ def test_a_running_job_stays_grouped_with_log_out_not_among_the_page_links(
 
     page = client.get("/").text
 
-    nav = page[page.index("<nav>") : page.index("</nav>")]
-    right = nav[nav.index('class="nav-right"') :]
+    nav = _nav(page)
+    right = nav[nav.index('class="spacer"') :]
     assert f'href="/jobs/{job_id}"' in right
     assert 'title="Check for changes: running"' in right
     assert 'aria-label="Check for changes: running"' in right

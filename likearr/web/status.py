@@ -262,6 +262,18 @@ def _headline(record: HealthRecord) -> str:
     )
 
 
+_CHANGE_COUNTS = ("monitored", "unmonitored", "added", "new_items_none", "claimed")
+"""The run-record counts that are changes a person reviews."""
+
+
+def waiting_changes(record: HealthRecord | None) -> int:
+    """How many changes a check waits to make: the newest run when it is a check, else 0. What the
+    nav's Review badge and Status's headline count."""
+    if record is None or not record.dry_run or record.status not in APPLIED_STATUSES:
+        return 0
+    return sum(record.counts.get(k, 0) for k in _CHANGE_COUNTS)
+
+
 def last_change(view: StatusView) -> RunSummary | None:
     """The newest kept apply that changed something: counts above zero, or an apply that stopped
     part-way or failed after touching Lidarr (kept for its headline). Most scheduled applies change
