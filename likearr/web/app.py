@@ -91,6 +91,7 @@ from likearr.web.status import (
     CollisionCard,
     ago,
     build_status,
+    changed_something,
     coverage,
     coverage_trend,
     describe_run,
@@ -101,7 +102,9 @@ from likearr.web.status import (
     pending_changes,
     reauth_banner_note,
     reauth_view,
+    run_kind,
     stale_after,
+    waiting_changes,
 )
 
 __all__ = ["WebSettings", "create_app"]
@@ -396,6 +399,22 @@ def status(request: Request) -> Response:
     last_fire_reason = ""
     if last_fire_job is not None and last_fire_job.state is JobState.SKIPPED:
         last_fire_reason = web.runner.log_tail(last_fire_job.id, lines=1).strip()
+    pending = pending_changes(
+        view,
+        schedule_on=config.schedule.enabled,
+        first_applied=first_applied,
+        unmonitor_cap=config.guards.max_unmonitors_scheduled,
+    )
+    all_runs = request.query_params.get("runs") == "all"
+    runs = [
+        {
+            "run": run,
+            "kind": run_kind(run, waiting=pending is not None and run is pending.run),
+            "waiting": pending is not None and run is pending.run,
+        }
+        for run in view.history
+        if all_runs or changed_something(run)
+    ]
     return web.render(
         request,
         "status.html",
@@ -433,12 +452,11 @@ def status(request: Request) -> Response:
             "last_fire_failed": last_fire_job is not None and last_fire_job.state is JobState.FAILED,
             "last_fire_ago": ago(now, last_fire_at) if last_fire_at else "",
             "last_change": last_change(view),
-            "pending": pending_changes(
-                view,
-                schedule_on=config.schedule.enabled,
-                first_applied=first_applied,
-                unmonitor_cap=config.guards.max_unmonitors_scheduled,
-            ),
+            "pending": pending,
+            "pending_total": waiting_changes(view.last_any.record) if pending and view.last_any else 0,
+            "runs": runs,
+            "runs_hidden": len(view.history) - len(runs),
+            "all_runs": all_runs,
             "last_fire_reason": last_fire_reason,
             "ui_errors": config.ui.errors,
             "setup_needed": config.lidarr.setup_needed,

@@ -9,9 +9,9 @@ is never sent anywhere unless someone clicks Connect Spotify.
 
 It writes a complete data directory - `config.toml`, the state database, the last run's facts,
 a Spotify token file with no secrets in it, the playlist-name cache, and two jobs in the web UI's
-job store - that makes the service look like a healthy library a few days in: Status "All good."
-with coverage and a run history, a check waiting on "Review changes" with artists to add, releases
-to monitor and two to unmonitor, answers on Look up, and a few entries on "Not added".
+job store - that makes the service look like a healthy library a few days in: Status saying changes
+are waiting, with coverage and a run history, a check waiting on "Review changes" with artists to
+add, releases to monitor and two to unmonitor, answers on Look up, and a few entries on "Not added".
 
 `--first-review` writes a new install instead: a library monitored by hand in Lidarr, Spotify
 connected, and one check waiting on "Review changes" with its "Albums you already monitor"
@@ -33,9 +33,8 @@ refresh token, so a job started from the browser (Check for changes, Run and app
 fire, the live Look up) fails at once without calling anything: take screenshots, don't click those.
 
 **Times are real.** The runs are stamped relative to the moment the script runs, and the schedule
-is written so its last fire was an hour before and its next is five hours after: Status reads
-"All good." only while its last apply is under 13 hours old, and a check is reviewable for a
-week. A server still up at the next fire, or started after it, records that fire's failed run and
+is written so its last fire was an hour before and its next is five hours after: Status stays
+quiet only while its last apply is under 13 hours old, and a check is reviewable for a week. A server still up at the next fire, or started after it, records that fire's failed run and
 Status turns amber. Regenerate the directory right before taking screenshots.
 """
 

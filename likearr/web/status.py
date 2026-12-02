@@ -274,6 +274,39 @@ def waiting_changes(record: HealthRecord | None) -> int:
     return sum(record.counts.get(k, 0) for k in _CHANGE_COUNTS)
 
 
+def changed_something(run: RunSummary) -> bool:
+    """Whether a run is worth listing by default: it made or found changes, or it did not do what
+    it was asked (failed, or refused as stale). A paused or skipped tick, and a run that found
+    nothing to do, are not."""
+    record = run.record
+    if record.status in {RunStatus.SKIPPED, RunStatus.PAUSED}:
+        return False
+    if record.status not in APPLIED_STATUSES:
+        return True
+    return any(record.counts.get(k, 0) for k in _CHANGE_COUNTS)
+
+
+def run_kind(run: RunSummary, *, waiting: bool = False) -> str:
+    """The runs table's Kind column: what the run was, and when it did not finish cleanly, that it
+    failed. `waiting` marks the check that still waits for review."""
+    record = run.record
+    if record.status is RunStatus.ERROR:
+        return "Didn't run: another run held the lock" if record.exit_code == EXIT_BUSY else "Failed"
+    if record.status is RunStatus.STALE:
+        return "Refused: Spotify or Lidarr changed"
+    if record.status is RunStatus.SKIPPED:
+        return "Skipped"
+    if record.status is RunStatus.PAUSED:
+        return "Paused"
+    if record.dry_run:
+        return "Check, waiting for review" if waiting else "Check"
+    if record.status is RunStatus.GUARDED:
+        return "Applied, a guard held some back"
+    if record.status is RunStatus.DEGRADED:
+        return "Applied, with a problem"
+    return "Applied"
+
+
 def last_change(view: StatusView) -> RunSummary | None:
     """The newest kept apply that changed something: counts above zero, or an apply that stopped
     part-way or failed after touching Lidarr (kept for its headline). Most scheduled applies change
@@ -780,6 +813,27 @@ class Coverage:
     """Wanted but not monitored."""
     would_monitor: int = 0
     """Of `not_monitored`, how many the plan would monitor (a dry run's facts only)."""
+
+    @property
+    def not_added(self) -> int:
+        """Everything the Not added page lists: the songs, albums and follows that matched nothing,
+        are left out by a setting, or wait for an album."""
+        return self.unmatched + self.ambiguous + self.lookup_failed + self.excluded + self.pending
+
+    @property
+    def not_added_parts(self) -> list[str]:
+        """`not_added` by reason, as short phrases ("2 not found"); empty reasons are left out."""
+        return [
+            f"{n} {what}"
+            for n, what in (
+                (self.unmatched, "not found"),
+                (self.ambiguous, "where two artists share the name"),
+                (self.lookup_failed, "lookups failed"),
+                (self.excluded, "left out by your settings"),
+                (self.pending, "waiting for an album"),
+            )
+            if n
+        ]
 
 
 def coverage(last: LastRun) -> Coverage:

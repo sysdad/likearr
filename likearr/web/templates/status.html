@@ -1,147 +1,168 @@
 {% extends "base.html" %}
 {% block title %}Status - likearr{% endblock %}
 {% block content %}
-<h1>Status</h1>
 {% if config_error %}
+<h1>Status</h1>
 <p class="error">config.toml does not load: {{ config_error }}</p>
 {% else %}
+{% from "_macros.html" import reauth_sentence %}
+{% macro run_now(primary=false) %}{% if not schedule_paused %}
+<form method="post" action="/run-now" data-submit-once>
+  <button type="submit"{% if primary %} class="primary"{% endif %}{% if not first_applied %} disabled aria-describedby="first-apply-note"{% elif scheduled_pending %} disabled title="A scheduled run is already running or waiting"{% endif %}>Run and apply now</button>
+</form>
+{% endif %}{% endmacro %}
 {% for problem in ui_errors %}<p class="error">config.toml: {{ problem }}. Runs are not affected; fix it and restart likearr.</p>{% endfor %}
 {% if setup_needed %}<p class="warn" id="setup-needed">{{ setup_needed }} <a href="/settings#lidarr-setup">Open Settings</a>.</p>{% endif %}
 {% if state_missing %}<p class="error">No state database yet. It appears after the first run; if runs have happened, check its path in config.toml.</p>{% endif %}
 {% if lost_state %}<p class="error">{{ lost_state }}</p>{% endif %}
-{% from "_macros.html" import icon, coverage_card, reauth_sentence %}
 {% if job %}<p class="flash">A job is running: <a href="/jobs/{{ job.id }}">{{ job.kind }} {{ job.label }}</a>.</p>{% endif %}
 
-<section class="glance" id="glance" aria-label="At a glance">
+<section class="headline-block" id="glance" aria-label="At a glance">
   {% if checklist %}
-  <div class="banner tone-warn" role="status">
-    {{ icon("warn") }}
-    <div class="text">
-      <p class="title">Get set up</p>
-      <p>A few steps first, from Settings.</p>
-      <ol class="checklist">
-        {% for step in checklist %}
-        <li>{% if step.done %}<span class="ok">✓</span> {{ step.label }}{% else %}<a href="{{ step.url }}">{{ step.label }}</a>{% endif %}</li>
-        {% endfor %}
-      </ol>
-      {% if reauth_note %}<p>{{ reauth_sentence(reauth, reauth_note) }}</p>{% endif %}
-    </div>
+  <h1>Get set up</h1>
+  <p class="sub">A few steps first, from Settings.</p>
+  <ol class="checklist">
+    {% for step in checklist %}
+    <li>{% if step.done %}<span class="ok">✓</span> {{ step.label }}{% else %}<a href="{{ step.url }}">{{ step.label }}</a>{% endif %}</li>
+    {% endfor %}
+  </ol>
+  {% if reauth_note %}<p class="note">{{ reauth_sentence(reauth, reauth_note) }}</p>{% endif %}
+  <div class="row-actions">{{ run_now() }}</div>
+  {% elif not glance.healthy %}
+  {% set first = glance.problems[0] %}
+  <p class="flag">Needs attention</p>
+  <h1>{{ first[0] }}</h1>
+  {% if glance.problems | length > 1 %}<ul class="problems">{% for text, anchor in glance.problems[1:] %}<li>{% if anchor %}<a href="{{ anchor }}">{{ text }}</a>{% else %}{{ text }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% if pending %}<p class="sub">{{ pending_total }} change{{ "" if pending_total == 1 else "s" }} also {{ "waits" if pending_total == 1 else "wait" }} for you. <a href="/plan">Review changes</a></p>{% endif %}
+  {% if reauth_note %}<p class="note">{{ reauth_sentence(reauth, reauth_note) }}</p>{% endif %}
+  {% if glance.notes %}<p class="note">Note: {{ glance.notes | join("; ") }}.</p>{% endif %}
+  <div class="row-actions">
+    {% if first[1] %}<a class="button primary" href="{{ first[1] }}">See what happened</a>{% endif %}
+    {{ run_now(primary=not first[1]) }}
   </div>
-  {% elif glance.healthy %}
-  <div class="banner tone-ok" role="status">
-    {{ icon("ok") }}
-    <div class="text">
-      <p class="title">All good.</p>
-      {% if reauth_note %}<p>The last run went fine. {{ reauth_sentence(reauth, reauth_note) }}</p>
-      {% elif last_fire_failed %}<p>The last run went fine.</p>
-      {% else %}<p>The last run went fine, and nothing needs you.</p>{% endif %}
-      {% if last_fire_failed %}<p class="note" id="last-fire-failed">The last scheduled run failed: <a href="/jobs/{{ last_fire_job.id }}">see why</a>.</p>{% endif %}
-      {% if glance.notes %}<p class="note">Note: {{ glance.notes | join("; ") }}.</p>{% endif %}
-    </div>
+  {% elif pending %}
+  {% if schedule_paused %}<p class="flag">Automatic runs are paused</p>{% endif %}
+  <div id="pending">
+    <h1>{{ pending_total }} change{{ "" if pending_total == 1 else "s" }} {{ "is" if pending_total == 1 else "are" }} waiting for you</h1>
+    <p class="sub">A check {{ pending.run.ago }} found {{ pending.found }}. <span{% if pending.held %} class="warn"{% endif %}>{{ pending.next_run }}</span></p>
+  </div>
+  {% if reauth_note %}<p class="note">{{ reauth_sentence(reauth, reauth_note) }}</p>{% endif %}
+  {% if last_fire_failed %}<p class="note" id="last-fire-failed">The last scheduled run failed: <a href="/jobs/{{ last_fire_job.id }}">see why</a>.</p>{% endif %}
+  {% if glance.notes %}<p class="note">Note: {{ glance.notes | join("; ") }}.</p>{% endif %}
+  <div class="row-actions">
+    <a class="button primary" href="/plan">Review changes</a>
+    {{ run_now() }}
   </div>
   {% else %}
-  <div class="banner tone-warn" role="status">
-    {{ icon("warn") }}
-    <div class="text">
-      <p class="title">Needs attention</p>
-      <ul class="problems">{% for text, anchor in glance.problems %}<li>{% if anchor %}<a href="{{ anchor }}">{{ text }}</a>{% else %}{{ text }}{% endif %}</li>{% endfor %}</ul>
-      {% if reauth_note %}<p>{{ reauth_sentence(reauth, reauth_note) }}</p>{% endif %}
-      {% if glance.notes %}<p class="note">Note: {{ glance.notes | join("; ") }}.</p>{% endif %}
-    </div>
+  {% if schedule_paused %}<p class="flag">Automatic runs are paused</p>{% endif %}
+  <h1>In sync with Spotify</h1>
+  <p class="sub">{% if view.last_applied %}The last run was {{ view.last_applied.ago }}. {% endif %}{% if last_fire_failed %}It went fine, but the last scheduled run failed.{% else %}Nothing needs you.{% endif %}{% if next_fire and first_applied and not schedule_paused %} The next run is {{ next_fire.strftime("%a %d %b %H:%M %Z") }} ({{ next_in }}).{% endif %}</p>
+  {% if reauth_note %}<p class="note">{{ reauth_sentence(reauth, reauth_note) }}</p>{% endif %}
+  {% if last_fire_failed %}<p class="note" id="last-fire-failed">The last scheduled run failed: <a href="/jobs/{{ last_fire_job.id }}">see why</a>.</p>{% endif %}
+  {% if glance.notes %}<p class="note">Note: {{ glance.notes | join("; ") }}.</p>{% endif %}
+  <div class="row-actions">
+    {{ run_now() }}
+    {% if last_change and last_change.run_id %}<a class="button text" href="/runs/{{ last_change.run_id }}#changes">What changed</a>{% endif %}
   </div>
   {% endif %}
+</section>
 
-  <div class="stats">
-    <div class="card stat" id="automatic-runs">
-      <span class="label">Automatic runs</span>
-      {% if schedule_paused %}
-      <span class="value tone-warn">Paused</span>
-      <span class="sub">{% if paused_reason %}{{ paused_reason }} · {% endif %}<a href="/settings#schedule">Resume in Settings</a></span>
-      {% elif not first_applied %}
-      <span class="value">Waiting</span>
-      <span class="sub" id="first-apply-note">Starts after you first review and apply changes: <a href="/plan">Review changes</a></span>
-      {% elif next_fire %}
-      <span class="value">On</span>
-      <span class="sub" title="{{ schedule }}">Next: {{ next_fire.strftime("%a %d %b %H:%M %Z") }} ({{ next_in }})</span>
-      {% else %}
-      <span class="value">Never</span>
-      <span class="sub">The schedule never fires: <a href="/settings#schedule">Settings</a></span>
-      {% endif %}
-      {% if last_fire_at %}{% set fire = last_fire_job.state if last_fire_job else "" %}
-      <span class="sub{% if fire and fire not in ('done', 'guarded', 'running') %} tone-warn{% endif %}">Last:
-        {%- if fire in ("done", "guarded") %} finished {{ last_fire_ago }}
-        {%- elif fire == "running" %} running now
-        {%- elif fire == "skipped" %} skipped {{ last_fire_ago }}{% if last_fire_reason %} - {{ last_fire_reason | short_message }}{% endif %}
-        {%- elif fire %} {{ fire }} {{ last_fire_ago }}
-        {%- elif last_fire_waiting %} waiting for the running job
-        {%- else %} {{ last_fire_ago }}{% endif %}
-        {%- if last_fire_job %} · <a href="/jobs/{{ last_fire_job.id }}">details</a>{% endif %}</span>
-      {% endif %}
-      {% if not schedule_paused %}
-      <form method="post" action="/run-now" data-submit-once>
-        <button type="submit"{% if not first_applied %} disabled aria-describedby="first-apply-note"{% elif scheduled_pending %} disabled title="A scheduled run is already running or waiting"{% endif %}>Run and apply now</button>
-      </form>
-      {% endif %}
+{% if coverage or trend %}
+<section id="library">
+  <h2>Your library in Lidarr</h2>
+  {% set c = coverage %}
+  <div class="library{% if not (c and c.releases) %} solo{% endif %}">
+    {% if c and c.releases %}
+    {% set have = (100 * c.downloaded / c.releases) | round(2) %}{% set wait = (100 * c.waiting / c.releases) | round(2) %}
+    <div>
+      <div class="big">{{ c.downloaded }} <small>of {{ c.releases }} releases downloaded</small></div>
+      <svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="{{ c.downloaded }} downloaded, {{ c.waiting }} waiting for download, {{ c.not_monitored }} not monitored yet">
+        <rect class="have" x="0" y="0" width="{{ have }}" height="1"/><rect class="wait" x="{{ have }}" y="0" width="{{ wait }}" height="1"/>
+      </svg>
+      <div class="legend"><span><i class="k1"></i>{{ c.downloaded }} downloaded</span><span><i class="k2"></i>{{ c.waiting }} waiting for download</span><span><i class="k3"></i>{{ c.not_monitored }} not monitored yet</span></div>
     </div>
-    <div class="card stat" id="last-change">
-      <span class="label">Last change to Lidarr</span>
-      {% if last_change %}{% with run = last_change %}
-      <span class="value">{{ run.ago }}</span>
-      <span class="sub">{{ run | change_summary }}</span>
-      {% if run.run_id %}<span class="sub"><a href="/runs/{{ run.run_id }}#changes">What changed</a></span>{% endif %}
-      {% endwith %}{% elif view.history and (first_applied or view.last_applied) %}
-      <span class="sub">None in the last {{ view.history | length }} runs.</span>
-      {% else %}
-      <span class="sub">Nothing changed yet.</span>
-      {% endif %}
-    </div>
-    {% if pending %}
-    <div class="card stat" id="pending">
-      <span class="label">Pending changes</span>
-      <span class="value">{{ pending.run.ago }}</span>
-      <span class="sub">A check found {{ pending.found }}. <a href="/plan">Review changes</a></span>
-      <span class="sub{% if pending.held %} tone-warn{% endif %}">{{ pending.next_run }}</span>
-    </div>
+    {% elif c %}
+    <p class="note">Nothing you like is wanted in Lidarr yet.</p>
     {% endif %}
-  </div>
-  {% if coverage or view.last_planned %}
-  <div class="stats">
-    {% if coverage %}{% with c = coverage %}
-    {{ coverage_card(c) }}
-    <div class="card stat">
-      <span class="label">Couldn't be added</span>
-      <span class="value">{{ c.unmatched + c.ambiguous + c.lookup_failed }}</span>
-      <span class="sub">{% if c.unmatched or c.ambiguous or c.lookup_failed or c.excluded %}<a href="/unmatched">{{ c.unmatched }} not found{% if c.ambiguous %} · {{ c.ambiguous }} where two artists share the name{% endif %}{% if c.lookup_failed %} · {{ c.lookup_failed }} lookups failed{% endif %}{% if c.excluded %} · {{ c.excluded }} left out by your settings{% endif %} →</a>{% else %}Everything you like was matched.{% endif %}</span>
-    </div>
-    {% endwith %}{% elif view.last_planned %}{% with r = view.last_planned %}
-    <div class="card stat">
-      <span class="label">Couldn't be added</span>
-      <span class="value">{{ r.unmapped }}</span>
-      <span class="sub">At the last run. More detail after the next run.</span>
+    {% if trend %}{% with t = trend %}
+    <div class="spark">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Percent downloaded: {{ t.first_pct }}% on {{ t.first.day.strftime('%d %b %Y') }}, {{ t.last_pct }}% on {{ t.last.day.strftime('%d %b %Y') }}">
+        <polygon class="ar" points="{{ t.area }}"/>
+        <polyline class="ln" points="{{ t.line }}"/>
+      </svg>
+      <div class="axis" aria-hidden="true"><span>{{ t.first.day.strftime("%d %b") }}</span><span>{{ t.last_pct }}% today</span></div>
     </div>
     {% endwith %}{% endif %}
   </div>
-  {% endif %}
-  {% if trend %}{% with t = trend %}
-  {% set since = t.first.day.strftime("%d %b %Y") %}{% set latest = t.last.day.strftime("%d %b %Y") %}
-  <div class="card stat trend">
-    <span class="label">Downloaded over time</span>
-    <span class="sub">{{ t.first_pct }}% on {{ since }}, {{ t.last_pct }}% on {{ latest }}</span>
-    <div class="trend-plot">
-      <div class="trend-y" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
-      <svg viewBox="0 0 100 100" width="100%" height="128" preserveAspectRatio="none" role="img" aria-label="Percent downloaded: {{ t.first_pct }}% on {{ since }}, {{ t.last_pct }}% on {{ latest }}">
-        <g class="grid" stroke="currentColor" stroke-opacity=".2"><line x1="0" x2="100" y1="0" y2="0"/><line x1="0" x2="100" y1="50" y2="50"/><line x1="0" x2="100" y1="100" y2="100"/></g>
-        <polygon class="area" fill="none" points="{{ t.area }}"/>
-        <polyline class="line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" points="{{ t.line }}"/>
-      </svg>
-      <div class="trend-x" aria-hidden="true"><span>{{ since }}</span><span>{{ latest }}</span></div>
-    </div>
-  </div>
-  {% endwith %}{% endif %}
+</section>
+{% endif %}
+
+<section id="schedule">
+  <h2>Schedule</h2>
+  <dl class="facts">
+    <dt>Automatic runs</dt>
+    <dd id="automatic-runs">
+      {% if schedule_paused %}<span class="warn">Paused</span>{% if paused_reason %}: {{ paused_reason }}{% endif %}. <a href="/settings#schedule">Resume in Settings</a>
+      {% elif not first_applied %}<span id="first-apply-note">Waiting. Starts after you first review and apply changes. <a href="/plan">Review changes</a></span>
+      {% elif next_fire %}<span title="{{ schedule }}">On. Next: {{ next_fire.strftime("%a %d %b %H:%M %Z") }} ({{ next_in }})</span>
+      {% else %}Never. The schedule never fires: <a href="/settings#schedule">Settings</a>{% endif %}
+    </dd>
+    {% if last_fire_at %}{% set fire = last_fire_job.state if last_fire_job else "" %}
+    <dt>Last run</dt>
+    <dd{% if fire and fire not in ('done', 'guarded', 'running') %} class="tone-warn"{% endif %}>
+      {%- if fire in ("done", "guarded") %}Finished {{ last_fire_ago }}
+      {%- elif fire == "running" %}Running now
+      {%- elif fire == "skipped" %}Skipped {{ last_fire_ago }}{% if last_fire_reason %} - {{ last_fire_reason | short_message }}{% endif %}
+      {%- elif fire %}{{ fire | capitalize }} {{ last_fire_ago }}
+      {%- elif last_fire_waiting %}Waiting for the running job
+      {%- else %}{{ last_fire_ago | capitalize }}{% endif %}
+      {%- if last_fire_job %} <a href="/jobs/{{ last_fire_job.id }}">Details</a>{% endif %}
+    </dd>
+    {% endif %}
+    <dt>Last change to Lidarr</dt>
+    <dd id="last-change">
+      {% if last_change %}{% with run = last_change %}{{ run.ago | capitalize }}: {{ run | change_summary }}{% if run.run_id %} <a href="/runs/{{ run.run_id }}#changes">What changed</a>{% endif %}{% endwith %}
+      {% elif view.history and (first_applied or view.last_applied) %}<span class="muted">None in the last {{ view.history | length }} runs.</span>
+      {% else %}<span class="muted">Nothing changed yet.</span>{% endif %}
+    </dd>
+    {% if coverage %}{% with c = coverage %}
+    <dt>Couldn't be added</dt>
+    <dd>
+      {% if c.not_added %}<a href="/unmatched">{{ c.not_added }} song{{ "" if c.not_added == 1 else "s" }}, album{{ "" if c.not_added == 1 else "s" }} or follow{{ "" if c.not_added == 1 else "s" }}</a>
+      <span class="muted">{{ c.not_added_parts | join(", ") }}</span>
+      {% else %}Everything you like was matched.{% endif %}
+    </dd>
+    {% endwith %}{% elif view.last_planned %}
+    <dt>Couldn't be added</dt>
+    <dd>{{ view.last_planned.unmapped }} <span class="muted">at the last run. More detail after the next run.</span></dd>
+    {% endif %}
+  </dl>
 </section>
 
 {% if view.collisions %}{% with collisions = view.collisions %}{% include "_collisions.html" %}{% endwith %}{% endif %}
 
+<section id="history">
+  <h2>{% if all_runs %}Recent runs{% else %}Runs that changed something{% endif %}{% if view.history %} <span class="n">last {{ view.history | length }}</span>{% endif %}</h2>
+  {% if not view.history %}
+  <p class="note">No runs yet.</p>
+  {% elif runs %}
+  <div class="table-wrap"><table class="history">
+    <thead><tr><th>When</th><th>Kind</th><th class="num">Monitored</th><th class="num">Unmonitored</th><th class="num">Artists added</th></tr></thead>
+    <tbody>
+    {% for item in runs %}{% set run = item.run %}
+      <tr{% if item.waiting %} class="pending"{% endif %}>
+        <td class="nowrap">{% if run.run_id %}<a href="/runs/{{ run.run_id }}">{{ run.when.strftime("%a %d %b %H:%M") }}</a>{% else %}{{ run.when.strftime("%a %d %b %H:%M") }}{% endif %}</td>
+        <td>{% if run.record.status.value in ("error", "stale") %}<span class="warn">{{ item.kind }}</span>{% if run.record.message %}<br><span class="note" title="{{ run.record.message }}">{{ run.record.message | short_message }}</span>{% endif %}{% else %}{{ item.kind }}{% endif %}</td>
+        {% for key in ("monitored", "unmonitored", "added") %}{% set n = run.record.counts.get(key, 0) %}<td class="num{% if not n %} z{% endif %}" data-label="{{ {'monitored': 'Monitored', 'unmonitored': 'Unmonitored', 'added': 'Artists added'}[key] }}">{{ n if n else "-" }}</td>{% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="note">No run in the last {{ view.history | length }} changed anything.</p>
+  {% endif %}
+  {% if view.history %}<p class="more">{% if all_runs %}<a href="/#history">Show only runs that changed something</a>{% elif runs_hidden %}<a href="/?runs=all#history">Show all {{ view.history | length }} runs</a> <span class="muted">{{ runs_hidden }} made no changes</span>{% endif %}</p>{% endif %}
+</section>
 
 <details class="panel" id="details">
   <summary>Details: what you like, what Lidarr has, Spotify sources</summary>
@@ -195,28 +216,6 @@
   </table></div>
   {% endif %}
 </details>
-
-<section id="history">
-  <h2>{% if view.history %}Last {{ view.history | length }} runs{% else %}No runs yet{% endif %}</h2>
-  {% if view.history %}
-  <div class="table-wrap"><table class="history">
-    <thead><tr><th>When</th><th>Status</th><th>Kind</th><th class="num">Monitored</th><th class="num">Unmonitored</th><th class="num">Added</th><th>Message</th></tr></thead>
-    <tbody>
-    {% for run in view.history %}
-      <tr class="tone-{{ run.tone }}">
-        <td class="nowrap">{% if run.run_id %}<a href="/runs/{{ run.run_id }}">{{ run.when.strftime("%a %d %b %H:%M") }}</a>{% else %}{{ run.when.strftime("%a %d %b %H:%M") }}{% endif %}</td>
-        <td><span class="pill tone-{{ run.tone }}">{{ run.record.status }}</span></td>
-        <td>{{ "check" if run.record.dry_run else "applied" }}</td>
-        <td class="num">{{ run.record.counts.get("monitored", "") }}</td>
-        <td class="num">{{ run.record.counts.get("unmonitored", "") }}</td>
-        <td class="num">{{ run.record.counts.get("added", "") }}</td>
-        <td class="msg"{% if run.record.message %} title="{{ run.record.message }}"{% endif %}>{{ run.record.message | short_message }}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-  {% endif %}
-</section>
 
 {% endif %}
 {% endblock %}

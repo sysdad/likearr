@@ -127,6 +127,8 @@ textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; font-size: 
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; margin: var(--s5) 0 0; }
 .row-actions form { margin: 0; }
 .library { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 15rem); gap: var(--s6); align-items: end; }
+
+.library.solo { grid-template-columns: minmax(0, 20rem); }
 .big { font-size: 2.6rem; font-weight: 700; letter-spacing: -.02em; line-height: 1; }
 .big small { font-size: 1rem; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: var(--s2); }
 /* The bar is an inline SVG, not styled divs: the CSP (default-src 'self') refuses inline style attributes. */
@@ -303,6 +305,15 @@ table.plan-rows td { font-size: var(--t-sm); }
   .rel .a { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
   .rel .a.note { grid-row: 3; grid-column: 1 / span 2; justify-self: start; max-width: none; text-align: left; }
   .apply-bar .button, .apply-bar button { flex: 1; text-align: center; }
+  /* The runs table as small cards: when and kind on top, then each count over its name. */
+  table.history, table.history tbody { display: block; }
+  table.history thead { display: none; }
+  table.history tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s1) var(--s3); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+  table.history tr:last-child { border-bottom: 0; }
+  table.history td { display: block; border: 0; padding: 0; }
+  table.history td:nth-child(-n+2) { grid-column: 1 / -1; }
+  table.history td.num { text-align: left; display: flex; flex-direction: column; }
+  table.history td.num::after { content: attr(data-label); font-size: var(--t-xs); color: var(--muted); }
   .plan-counts { grid-template-columns: 1fr 1fr; gap: var(--s1); }
   .plan-counts .card { padding: var(--s2) var(--s3); display: flex; gap: var(--s2); align-items: baseline; }
   .plan-counts .n { font-size: var(--t-lg); display: inline; }

@@ -71,15 +71,15 @@ def test_the_script_writes_a_complete_data_directory(demo: tuple[Path, Any]) -> 
     assert "access_token" not in token and "refresh_token" not in token  # nothing a child could spend
 
 
-def test_status_is_all_good_with_coverage_and_history(client: TestClient) -> None:
+def test_status_says_changes_wait_with_coverage_and_history(client: TestClient) -> None:
     response = client.get("/")
     assert response.status_code == 200
     page = html.unescape(response.text)
-    assert "All good." in page
-    assert "% downloaded" in page  # coverage, from the last run's facts
+    assert "changes are waiting for you" in page  # the demo ends on a check waiting for review
+    assert "releases downloaded" in page  # coverage, from the last run's facts
     assert "Road Trip" in page  # the playlist's name, from the names file
     assert "What changed" in page  # the last scheduled apply monitored something
-    assert page.count('href="/runs/') >= 8  # history rows, each linking its run
+    assert page.count('href="/runs/') >= 3  # the runs that changed something, each linking its run
 
 
 def test_the_plan_list_and_the_plan_review(client: TestClient, demo: tuple[Path, Any]) -> None:
