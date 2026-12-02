@@ -263,7 +263,7 @@ table.plan-rows td { font-size: var(--t-sm); }
 .artist-head .new { font-size: var(--t-xs); color: var(--accent); font-weight: 600; }
 .artist .rel { margin-left: var(--s5); }
 .artist-head + .rel { border-top: 1px solid var(--line); }
-.rel { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: var(--s1) var(--s4); padding: var(--s2) 0; border-bottom: 1px solid var(--line); align-items: baseline; font-size: .92rem; }
+.rel { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 11rem; gap: var(--s1) var(--s4); padding: var(--s2) 0; border-bottom: 1px solid var(--line); align-items: baseline; font-size: .92rem; }
 .rel .t { min-width: 0; overflow-wrap: anywhere; }
 .rel .r { color: var(--muted); overflow-wrap: anywhere; }
 .rel .a { justify-self: end; font-size: var(--t-sm); }

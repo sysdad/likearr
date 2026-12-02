@@ -116,8 +116,9 @@ def test_a_dry_run_starts_as_a_run_job_writing_into_its_own_directory(
     # The review is on the finished check's own page: no click-through, the apply link at the end,
     # the CLI's own output tucked into the technical log.
     assert f'href="/plan/{job_id}/apply"' in job_page
-    assert job_page.index("releases to monitor") < job_page.index("Apply these changes")
-    assert job_page.index("Apply these changes") < job_page.index("Technical log")
+    apply = re.search(r"Apply \d+ changes…", job_page)
+    assert apply, "the Apply bar names how many changes it applies"
+    assert job_page.index("releases to monitor") < apply.start() < job_page.index("Technical log")
 
 
 def test_a_running_plan_job_notes_a_first_check_can_take_hours_with_no_state_database(
@@ -186,7 +187,7 @@ def test_the_review_page_reads_the_plan_in_plain_language(
     assert "Deep Cut 0" in page
     assert "Fake Band" in page
     assert "a liked song" in page
-    assert "a liked song&#39;s album" in page
+    assert "Found by" not in page  # one reason per row
     assert "Releases to unmonitor" in page
     assert "Guards" in page
     assert f'href="/plan/{job_id}/apply"' in page
@@ -207,20 +208,31 @@ def test_a_section_can_be_filtered_and_paged(client: TestClient, planned_diff: P
     assert "Nothing here matches" in nothing
 
 
-def test_the_apply_action_appears_twice_with_the_same_href_and_label(client: TestClient, planned_diff: Path) -> None:
-    """Reachable right under the summary cards and again at the bottom, from the one partial
-    (`_plan_apply_action.html`) so the two copies can never disagree."""
+def test_the_apply_action_is_one_bar_with_the_count_and_what_waits_for_download(
+    client: TestClient, planned_diff: Path
+) -> None:
+    """One Apply, in a bar that stays in reach, beside what applying leaves waiting for download."""
     _login(client)
     job_id = _start_plan(client)
 
     page = client.get(f"/plan/{job_id}").text
 
-    hrefs = re.findall(rf'href="(/plan/{job_id}/apply)"', page)
-    labels = re.findall(r'class="button primary" href="[^"]+">([^<]+)</a>', page)
-    assert len(hrefs) == 2
-    assert hrefs[0] == hrefs[1]
-    assert len(labels) == 2
-    assert labels[0] == labels[1] == "Apply these changes…"
+    assert len(re.findall(rf'href="(/plan/{job_id}/apply)"', page)) == 1
+    bar = page[page.index('class="apply-bar"') :]
+    assert re.search(r'class="button primary" href="[^"]+">Apply \d+ changes…</a>', bar)
+    assert re.search(r"After this, \d+ releases? would be monitored with no files yet\.", bar)
+
+
+def test_the_review_is_titled_by_how_many_changes_it_holds(client: TestClient, planned_diff: Path) -> None:
+    _login(client)
+    job_id = _start_plan(client)
+
+    page = client.get(f"/plan/{job_id}").text
+
+    assert re.search(r"<h1>Review \d+ changes</h1>", page)
+    assert "Nothing in Lidarr changes until you apply" in page
+    assert 'class="jump"' in page and 'class="plan-counts"' not in page
+    assert 'href="#section-monitor"' in page
 
 
 # ---------------------------------------------------------------- review edge cases
@@ -708,11 +720,11 @@ def test_a_check_whose_only_change_is_monitor_new_albums_shows_it_and_offers_a_r
 
     section = review[review.index("<h2>Artists to stop auto-monitoring") :].split("</section>")[0]
     assert "Fake Band" in section
-    assert "artists to stop auto-monitoring" in review  # its count card
+    assert "artists to stop auto-monitoring" in review  # its count
     for page in (review, confirm):
         assert "Nothing to change." not in page
         assert "Apply anyway" not in page
-    assert "Apply these changes…" in review
+    assert re.search(r"Apply 1 change…", review)
     assert '<button type="submit" class="primary">Apply these changes</button>' in confirm
 
 
@@ -865,7 +877,7 @@ def test_a_guarded_plan_of_only_unmonitors_says_the_apply_changes_nothing(
 
     for page in (review, confirm):
         assert "A guard held this plan's unmonitors back, so this apply leaves them monitored." in page
-    assert "Apply these changes…" not in review and "Apply anyway…" in review
+    assert not re.search(r"Apply \d+ changes?…", review) and "Apply anyway…" in review
     assert "Apply these changes</button>" not in confirm and "Apply anyway</button>" in confirm
 
 
@@ -877,7 +889,7 @@ def test_an_unguarded_plan_of_only_unmonitors_offers_to_apply_them(client: TestC
     review = client.get(f"/plan/{plan_id}").text
 
     assert 'id="guarded-note"' not in review
-    assert "Apply these changes…" in review
+    assert re.search(r"Apply \d+ changes?…", review)
 
 
 def _ended_apply(data_dir: Path, plan_id: str, state: str, log: str = "") -> str:
@@ -954,6 +966,20 @@ def test_the_plan_names_what_was_not_found_from_the_last_run(
 
     page = client.get(f"/plan/{job_id}").text
 
-    assert '<td data-label="What">The Beatles - Yesterday</td>' in page
-    assert '<td data-label="From">a liked song</td>' in page
+    assert '<div class="what">The Beatles - Yesterday <span class="muted">a liked song</span></div>' in page
+    assert "MusicBrainz has no release by this artist with this title" not in page  # the step is not a Beatles one
+    assert "likearr couldn&#39;t match it" in page  # the plain reason leads; the resolver text is under Details
+    assert "no release group found" in page
     assert "liked:t-yesterday" not in page
+
+
+def test_the_check_page_leads_with_the_newest_check_when_it_waits_for_review(
+    client: TestClient, planned_diff: Path
+) -> None:
+    _login(client)
+    assert "Review the check from" not in client.get("/plan").text
+
+    job_id = _start_plan(client)
+    page = client.get("/plan").text
+
+    assert f'<a class="button primary" href="/plan/{job_id}">Review the check from' in page

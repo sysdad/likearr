@@ -121,6 +121,7 @@ def _plan_page_context(web: _Web, config: Config, error: str = "") -> dict[str, 
         "next_fire": fire,
         "schedule": schedule,
         "plans": plans,
+        "waiting": plans[0] if plans and plans[0]["state"].reviewable else None,
         "error": error,
     }
 
@@ -347,6 +348,7 @@ def _section_context(diff: Diff, name: str, names: _RowNames, job_id: str, query
         where=names.where,
         on_disk=names.on_disk,
         intents=names.intents,
+        fold_artists=True,
     )
     shown, matched, pages = select_rows(rows, query=query, page=page)
     return {
@@ -504,11 +506,21 @@ def _review_context(web: _Web, config: Config, meta: JobMeta, diff: Diff, state:
         "summary": summary,
         "changes": _changes(diff, summary),
         "guarded": diff.guarded and bool(diff.unmonitor),
+        "auto_applies": _auto_applies(config),
         "replaced": replaced_count(diff, names.where),
         "accept_shrink": diff.accept_shrink,
         "sections": [_section_context(diff, name, names, meta.id, "", 1) for name in SECTIONS],
         "diff_path": str(web.runner.diff_path(meta.id)),
     }
+
+
+def _auto_applies(config: Config) -> bool:
+    """Whether the next scheduled run applies what a check found: the schedule is on and a reviewed
+    apply has already happened (scheduled runs do nothing before the first)."""
+    if not config.schedule.enabled or not config.state_db.is_file():
+        return False
+    with SqliteState(config.state_db) as state:
+        return state.first_apply_at() is not None
 
 
 def _job_review(web: _Web, meta: JobMeta) -> dict[str, Any] | None:

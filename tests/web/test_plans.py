@@ -162,7 +162,7 @@ def test_every_section_has_rows_in_plain_language() -> None:
     assert rows["add_artists"][0]["Artist"] == "Artist"
     assert rows["monitor"][0]["Release"] == "Some Album"
     assert rows["monitor"][0]["Artist"] == "Fake Band"
-    assert "Found by" in rows["monitor"][0]
+    assert "Found by" not in rows["monitor"][0]  # one reason column: "Wanted because" says it
     assert rows["unmonitor"][0]["Why it's no longer needed"]
     assert rows["ratchets"][0]["Why"] == "a liked single"
     assert rows["monitor_artists"][0]["Artist"]
@@ -173,6 +173,7 @@ def test_every_section_has_rows_in_plain_language() -> None:
     assert rows["name_collisions"][0]["Name"] == "Jungle"
     assert rows["pending"][0]
     assert rows["unmapped"][-1]["Why"] == "no MusicBrainz match"
+    assert rows["unmapped"][-1]["Reason"] == "likearr couldn't match it"
 
 
 def test_an_artist_nobody_named_is_shown_by_its_mbid() -> None:
@@ -659,19 +660,70 @@ def test_a_not_found_row_names_the_song_album_or_artist_and_where_it_came_from()
         ("liked:gone", ""),  # not in the last run's snapshot: the key is all there is
     ]
     assert all(r["Why"] == "no match" for r in rows)
+    assert all(r["Reason"] == "likearr couldn't match it" for r in rows)
+
+
+def _render_section(**context: object) -> str:
+    return (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_section.html")
+        .render(job_id="j", pages=1, **context)
+    )
 
 
 def test_every_plan_cell_carries_its_column_name_for_the_phone_layout() -> None:
-    row = {"Release": "Revolver (album, 1966)", "Artist": "The Beatles", "_release": RG1}
-    html = (
-        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
-        .get_template("_section.html")
-        .render(section={"name": "monitor"}, rows=[row], columns=["Release", "Artist"], job_id="j", pages=1)
-    )
+    row = {"Release": "Revolver (album, 1966)", "Artist": "The Beatles"}
+
+    html = _render_section(section={"name": "claim"}, rows=[row], columns=["Release", "Artist"])
 
     assert '<td data-label="Release">Revolver (album, 1966)</td>' in html
     assert '<td data-label="Artist">The Beatles</td>' in html
-    assert '<td class="row-action"><form' in html
+
+
+def test_monitor_rows_sit_under_their_artist_with_a_never_monitor_text_button() -> None:
+    rows = [
+        {"Release": "Blood Bank", "Artist": "Bon Iver", "Wanted because": "you follow the artist", "_release": RG1},
+        {
+            "Release": "i,i",
+            "Artist": "Bon Iver",
+            "Wanted because": "you follow the artist",
+            "_release": "c2c2c2c2-1111-2222-3333-444444444444",
+        },
+        {
+            "Release": "Revolver",
+            "Artist": "The Beatles",
+            "Wanted because": "you saved the album",
+            "_deny_note": "Unsave it on Spotify to stop this",
+        },
+    ]
+    rows[0]["_profile"] = "Lean: studio albums and EPs"
+
+    html = _render_section(section={"name": "monitor"}, rows=rows, columns=["Release", "Artist", "Wanted because"])
+
+    assert html.count('class="artist-head"') == 2  # Bon Iver once, for both releases
+    assert (
+        '<b>Bon Iver</b><span class="new">New artist</span><span class="muted">Lean: studio albums and EPs</span>'
+        in html
+    )
+    assert html.count('<button type="submit" class="text small"') == 2
+    assert '<div class="a note">Unsave it on Spotify to stop this</div>' in html
+    assert "Found by" not in html
+
+
+def test_a_not_found_row_leads_with_its_plain_reason_and_keeps_the_resolver_message_in_details() -> None:
+    row = {
+        "What": "The Beatles - Yesterday",
+        "From": "a liked song",
+        "Reason": "MusicBrainz has no release by this artist with this title",
+        "Why": "no barcode; no release group found",
+    }
+
+    html = _render_section(section={"name": "unmapped"}, rows=[row], columns=["What", "From", "Reason", "Why"])
+
+    assert html.index("MusicBrainz has no release") < html.index("<details")
+    assert (
+        '<details class="quiet"><summary>Details</summary><p class="detail">no barcode; no release group found' in html
+    )
 
 
 def test_a_not_found_row_for_a_release_lidarr_lacks_is_named_by_that_release() -> None:
