@@ -1899,8 +1899,8 @@ def test_explain_answers_at_once_from_the_last_run(client: TestClient, data_dir:
     assert "As of the last run" in page
     assert "(a dry run)" in page and "(an apply)" not in page
     assert "You liked &#34;Busy Earnin&#39;&#34; by Jungle" in page
-    assert '<span class="pill tone-warn">Skipped (name collision)</span>' in page
-    assert '<span class="pill tone-warn">Looks like a wrong match</span>' in page
+    assert '<span class="chip attn">Skipped (name collision)</span>' in page
+    assert '<span class="chip attn">Looks like a wrong match</span>' in page
     assert "<dt>In Lidarr</dt><dd>Not added: Lidarr already has a different Jungle" in page
     assert "<dt>Matched to</dt><dd>Jungle (album, 1969) by Jungle" in page
     assert 'href="https://musicbrainz.org/artist/59074e0f-ede4-4ff1-bee2-cbfd3a273095"' in page
@@ -3289,7 +3289,7 @@ def test_a_look_up_card_shows_no_bare_mbids_outside_its_details(client: TestClie
 
     page = client.get("/explain", params={"query": "Jungle"}).text
     main = page[page.index("<main") : page.index("</main>")]
-    shown = re.sub(r"<details>.*?</details>", "", main, flags=re.S)
+    shown = re.sub(r"<details[^>]*>.*?</details>", "", main, flags=re.S)
     text = re.sub(r"<[^>]+>", " ", shown)  # attribute values (hrefs, hidden inputs) are not text
 
     assert "Details</summary>" in main

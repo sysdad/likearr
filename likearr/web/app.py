@@ -715,7 +715,7 @@ _LIDARR_PATH = re.compile(r"/(artist|album)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-
 
 LOOKUP_STATUS = {
     "downloaded": ("Downloaded", "ok"),
-    "waiting": ("Waiting for download", ""),
+    "waiting": ("Waiting for download", "warn"),
     "monitored": ("Monitored", "ok"),
     "not-monitored": ("Not monitored yet", ""),
     "not-in-lidarr": ("Not in Lidarr yet", ""),
