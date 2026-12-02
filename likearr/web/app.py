@@ -618,6 +618,8 @@ def _unmatched_sections(rows: list[unmatched_view.Row], params: Mapping[str, str
         # Each section heading says its card's numbers, in its card's words.
         "cards": {c.group.code: c for c in cards},
         "card_list": cards,
+        "total": unmatched_view.total_items(cards),
+        "nothing": unmatched_view.nothing_sentence(cards),
     }
 
 
@@ -631,7 +633,6 @@ def unmatched(request: Request) -> Response:
             reason_options=unmatched_view.reason_options(rows),
             source_options=unmatched_view.source_options(rows),
             sorts=unmatched_view.SORTS,
-            coverage=coverage(context["last"]),
         )
     return web.render(request, "unmatched.html", context)
 

@@ -2476,15 +2476,16 @@ def _many_unmatched() -> list[Any]:
     return tracks
 
 
-def test_the_unmatched_page_opens_on_cards_and_the_first_page_of_each_part(client: TestClient, data_dir: Path) -> None:
+def test_the_unmatched_page_opens_on_the_count_and_the_first_page_of_each_part(
+    client: TestClient, data_dir: Path
+) -> None:
     _record_unmatched_run(data_dir, tracks=_many_unmatched(), step="track:album:search")
     _login(client)
 
     page = client.get("/unmatched").text
 
-    card = '<a href="#unmatched">Couldn&#39;t be matched</a></span><span class="value tone-warn">43</span>'
-    assert card in page
-    assert "songs, albums or follows · 32 releases" in page
+    assert "<h1>43 things couldn't be added</h1>" in page
+    assert 'class="stats' not in page and "<th>" not in page  # no tiles, no tables
     assert page.count("<strong>") == 25
     assert "Page 1 of 2" in page
     assert "MusicBrainz has no release by this artist with this title" in page
@@ -2506,34 +2507,40 @@ def test_the_unmatched_rows_group_songs_by_album(client: TestClient, data_dir: P
     assert "https://musicbrainz.org/search?query=releasegroup" in rows
 
 
-def test_each_section_heading_says_its_card_s_numbers_in_its_card_s_words(client: TestClient, data_dir: Path) -> None:
-    """A heading and its card never disagree, nor count different things."""
-    import re
-
+def test_the_headline_and_status_count_the_same_things(client: TestClient, data_dir: Path) -> None:
+    """The page's title and Status's "Couldn't be added" never disagree, and a reason's heading
+    counts its rows."""
     _record_unmatched_run(data_dir, tracks=_many_unmatched(), step="track:album:search")
     _login(client)
+
+    page = client.get("/unmatched").text
+    status = client.get("/").text
+
+    assert "<h1>43 things couldn't be added</h1>" in page
+    assert '<a href="/unmatched">43 songs, albums or follows</a>' in status
+    assert '<h2>MusicBrainz has no release by this artist with this title <span class="n">32</span></h2>' in page
+
+
+def test_empty_groups_are_summed_up_in_one_closing_sentence(client: TestClient, data_dir: Path) -> None:
+    _record_unmatched_run(data_dir, step="track:album:search")
+    _login(client)
+
     page = client.get("/unmatched").text
 
-    cards = dict(re.findall(r'<a href="#[a-z]+">([^<]+)</a></span><span class="value[^"]*">(\d+)</span>', page))
-    headings = dict(re.findall(r"<h2>([^:<]+): (\d+) (?:song|songs),", page))
-    assert headings == {"Couldn&#39;t be matched": "43"}
-    assert all(cards[title] == n for title, n in headings.items()), (cards, headings)
-    card_subs = re.findall(r'<span class="sub">[^<]* · ([^<]+)</span>', page)
-    heading_subs = re.findall(r'<span class="note">· ([^<]+?)</span></h2>', page)
-    assert heading_subs == ["32 releases"] and heading_subs[0] in card_subs
-    assert "(32 releases)" in page  # a reason's heading counts its rows, and says in what
+    assert (
+        '<p class="tail">Nothing shares an artist name with another, was left out by your settings, '
+        "is waiting for an album, or failed a lookup this run.</p>"
+    ) in page
 
 
-def test_a_filtered_section_keeps_its_card_s_numbers_and_says_how_many_match(
-    client: TestClient, data_dir: Path
-) -> None:
+def test_a_filtered_section_counts_the_rows_that_match(client: TestClient, data_dir: Path) -> None:
     _record_unmatched_run(data_dir, tracks=_many_unmatched(), step="track:album:search")
     _login(client)
 
     rows = client.get("/unmatched/rows", params={"q": "song 7"}).text
 
-    assert "<h2>Couldn&#39;t be matched: 43 songs, albums or follows" in rows
-    assert "· 32 releases · 1 matches the filters</span></h2>" in rows
+    assert '<span class="n">1</span></h2>' in rows
+    assert rows.count("<strong>") == 1
 
 
 def test_an_unmatched_part_pages_on_its_own(client: TestClient, data_dir: Path) -> None:

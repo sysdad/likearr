@@ -349,6 +349,7 @@ table.plan-rows td { font-size: var(--t-sm); }
 .filters { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s5) 0 0; }
 .filters input, .filters select { font-size: var(--t-sm); padding: var(--s2) var(--s3); }
 .filters input { flex: 1; min-width: 10rem; }
+.filters select { flex: 0 1 11rem; min-width: 0; }
 
 /* ---- prune review */
 .prune-artist { margin: 0 0 var(--s3); border-left: 4px solid var(--line); }

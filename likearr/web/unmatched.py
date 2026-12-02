@@ -64,8 +64,10 @@ __all__ = [
     "part",
     "reason_for",
     "reason_options",
+    "nothing_sentence",
     "sections",
     "source_options",
+    "total_items",
 ]
 
 PAGE_SIZE = 25
@@ -82,6 +84,8 @@ class Group:
     guidance: str
     """One line: what, if anything, you can do."""
     tone: str = "warn"
+    nothing: str = ""
+    """The group as a clause after "Nothing", for the sentence that sums up empty groups."""
 
 
 GROUPS: tuple[Group, ...] = (
@@ -89,29 +93,34 @@ GROUPS: tuple[Group, ...] = (
         "unmatched",
         "Couldn't be matched",
         "",
+        nothing="went unmatched",
     ),
     Group(
         "ambiguous",
         "Two artists share the name",
         "likearr didn't guess. Look up shows what it saw.",
+        nothing="shares an artist name with another",
     ),
     Group(
         "excluded",
         "Left out by your settings",
         "Change the setting if you want them.",
         tone="quiet",
+        nothing="was left out by your settings",
     ),
     Group(
         "pending",
         "Waiting for an album",
         "likearr monitors the album once it's out. Nothing to do.",
         tone="quiet",
+        nothing="is waiting for an album",
     ),
     Group(
         "failed",
         "Lookup failed this run",
         "likearr tries again next run. Nothing to do.",
         tone="bad",
+        nothing="failed a lookup this run",
     ),
 )
 _GROUP = {g.code: g for g in GROUPS}
@@ -644,6 +653,23 @@ def cards(rows: Sequence[Row]) -> list[Card]:
         gaps = sum(1 for r in rows if r.group == group.code and r.gap)
         out.append(Card(group, sum(r.items for r in theirs), len(theirs), gaps))
     return out
+
+
+def total_items(cards_: Sequence[Card]) -> int:
+    """How many things the page lists: every group's items, and the releases Lidarr's catalogue lacks."""
+    return sum(c.items + c.gaps for c in cards_)
+
+
+def nothing_sentence(cards_: Sequence[Card]) -> str:
+    """One closing sentence for the groups with nothing in them ("Nothing is waiting for an album,
+    or failed a lookup this run."); ``""`` when no group is empty."""
+    clauses = [c.group.nothing for c in cards_ if not (c.items or c.gaps) and c.group.nothing]
+    if not clauses:
+        return ""
+    joined = clauses[0] if len(clauses) == 1 else f"{', '.join(clauses[:-1])}, or {clauses[-1]}"
+    if len(clauses) == 2:
+        joined = f"{clauses[0]} or {clauses[1]}"
+    return f"Nothing {joined}."
 
 
 def reason_options(rows: Sequence[Row]) -> list[tuple[Group, list[Reason]]]:
