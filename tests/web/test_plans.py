@@ -782,3 +782,41 @@ def test_the_existing_albums_cells_carry_their_column_names_for_the_phone_layout
     assert '<td class="note" data-label="Keep" title="a lookup failed">Held</td>' in html
     # text and the held note in one element, so the phone grid keeps them together
     assert '<td data-label="Artist"><span>The Beatles <span class="note">(a lookup failed)</span></span></td>' in html
+
+
+def test_a_not_found_row_left_out_by_a_setting_leads_with_that_setting() -> None:
+    from likearr.core.resolver import EXCLUDED_COMPILATION_STEP
+
+    diff = _diff()
+    diff.unmapped[:] = [
+        Resolution(intent_key="liked:t-jude", status=ResolutionStatus.UNMAPPED, step=EXCLUDED_COMPILATION_STEP)
+    ]
+
+    rows = section_rows(diff, "unmapped", artist_names={}, playlist_names={})
+
+    assert rows[0]["Reason"] == "Left out: a compilation"
+
+
+def test_the_counts_keep_unmonitors_a_guard_held_back_when_none_are_left() -> None:
+    html = (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_plan_counts.html")
+        .render(
+            summary={
+                "add_artists": 0,
+                "monitor": 3,
+                "unmonitor": 0,
+                "ratchets": 0,
+                "monitor_artists": 0,
+                "set_new_items_none": 0,
+                "refresh_artists": 0,
+                "blocked_unmonitors": 4,
+                "claim": 0,
+                "disown": 0,
+                "projected_wanted": 3,
+            },
+            guarded=False,
+        )
+    )
+
+    assert "(+4 held back)" in html

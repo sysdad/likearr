@@ -11,7 +11,7 @@
 <p class="lead">{% if inline or not links %}<strong>Nothing to change.</strong> {% endif %}Lidarr already matches what you like.{% if summary.blocked_unmonitors %} <span class="warn">Guards held {{ summary.blocked_unmonitors }} unmonitor{{ "" if summary.blocked_unmonitors == 1 else "s" }} back.</span>{% endif %}</p>
 {% else %}
 <ul class="jump">
-  {% for key, what, anchor in items if summary[key] %}
+  {% for key, what, anchor in items if summary[key] or (key == "unmonitor" and summary.blocked_unmonitors) %}
   <li>{% if links %}<a href="#section-{{ anchor }}">{% endif %}<b>{{ summary[key] }}</b><span class="lbl">{{ what }}</span>{% if links %}</a>{% endif %}{% if key == "unmonitor" and replaced %} <span class="note">({{ replaced }} replaced by another release of the same thing)</span>{% endif %}{% if key == "unmonitor" and summary.blocked_unmonitors %} <span class="warn">(+{{ summary.blocked_unmonitors }} held back)</span>{% endif %}</li>
   {% endfor %}
 </ul>

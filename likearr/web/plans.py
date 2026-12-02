@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from likearr.core.diff import config_changes
-from likearr.core.explain import deniable, deny_note, describe_step
+from likearr.core.explain import deniable, deny_note, describe_step, resolution_outcome
 from likearr.models import (
     APPLIED_STATUSES,
     RESOLVER_VERSION,
@@ -442,7 +442,7 @@ def _unresolved(
     """A "Not found" row. One that names a release (Lidarr has the artist but not this album) is
     called by that release; otherwise by the Spotify item behind it."""
     why = getattr(item, "detail", "") or str(getattr(item, "status", ""))
-    reason = reason_for(str(getattr(item, "step", "")), "unmatched").label
+    reason = reason_for(str(getattr(item, "step", "")), resolution_outcome(item)).label
     named = labels.get(item.intent_key)
     rg = getattr(item, "release_group", None)
     if rg is not None and getattr(item, "step", "").startswith("lidarr:"):

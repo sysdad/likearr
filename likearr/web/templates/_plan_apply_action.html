@@ -6,7 +6,7 @@
   <p class="note">{% if review.changes or review.existing %}After this, {% else %}Nothing would change in Lidarr; applying only records a run. After it, {% endif %}{{ summary.projected_wanted }} release{{ "" if summary.projected_wanted == 1 else "s" }} would be monitored with no files yet.</p>
   <div class="actions">
   {% if review.existing %}
-    <button type="submit" class="primary" form="existing">Apply {{ review.changes }} change{{ "" if review.changes == 1 else "s" }}…</button>
+    <button type="submit" class="primary" form="existing">{% if review.changes %}Apply {{ review.changes }} change{{ "" if review.changes == 1 else "s" }}…{% else %}Apply…{% endif %}</button>
   {% elif review.changes %}
     <a class="button primary" href="/plan/{{ meta.id }}/apply">Apply {{ review.changes }} change{{ "" if review.changes == 1 else "s" }}…</a>
   {% else %}

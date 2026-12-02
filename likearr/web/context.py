@@ -363,8 +363,11 @@ class _Web:
         if not name.startswith("_"):
             base["job"] = self.runner.current()
             base["flash"] = request.session.pop("flash", None)
-            # The nav's Review badge: one read-only query of the newest run, on full pages only.
-            base["review_waiting"] = waiting_changes(peek_last_run(config.state_db)) if config is not None else 0
+            # The nav's Review badge: one read-only query of the newest run, on full pages only. A
+            # check older than `EXPIRE_AFTER` can no longer be applied, so it shows no badge.
+            newest = peek_last_run(config.state_db) if config is not None else None
+            fresh = newest is not None and self.now().timestamp() - newest.ts < EXPIRE_AFTER.total_seconds()
+            base["review_waiting"] = waiting_changes(newest) if fresh else 0
         if not (name.startswith("_") and request.headers.get("HX-Request") == "true"):
             response: Response = self.templates.TemplateResponse(
                 request, name, {**base, **context}, status_code=status_code

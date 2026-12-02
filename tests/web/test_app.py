@@ -2998,6 +2998,17 @@ def test_the_nav_counts_the_changes_a_waiting_check_found(client: TestClient, da
     assert '<a href="/plan">Review <span class="count" aria-label="12 waiting">12</span></a>' in nav
 
 
+def test_the_nav_shows_no_count_for_a_check_too_old_to_apply(client: TestClient, data_dir: Path) -> None:
+    _login(client)
+    eight_days = 8 * 24 * 3600
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - eight_days, dry_run=True, counts={"monitored": 8}), None)
+
+    nav = _nav(client.get("/jobs").text)
+
+    assert 'class="count"' not in nav
+
+
 def test_the_nav_is_one_row_with_the_running_job_beside_log_out(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

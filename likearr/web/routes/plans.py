@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -519,8 +520,12 @@ def _auto_applies(config: Config) -> bool:
     apply has already happened (scheduled runs do nothing before the first)."""
     if not config.schedule.enabled or not config.state_db.is_file():
         return False
-    with SqliteState(config.state_db) as state:
-        return state.first_apply_at() is not None
+    try:
+        with SqliteState(config.state_db) as state:
+            return state.first_apply_at() is not None
+    except sqlite3.Error:
+        # A locked or unreadable database only drops this note; the review itself still renders.
+        return False
 
 
 def _job_review(web: _Web, meta: JobMeta) -> dict[str, Any] | None:
