@@ -162,7 +162,7 @@ def test_every_section_has_rows_in_plain_language() -> None:
     assert rows["add_artists"][0]["Artist"] == "Artist"
     assert rows["monitor"][0]["Release"] == "Some Album"
     assert rows["monitor"][0]["Artist"] == "Fake Band"
-    assert "Found by" in rows["monitor"][0]
+    assert "Found by" not in rows["monitor"][0]  # one reason column: "Wanted because" says it
     assert rows["unmonitor"][0]["Why it's no longer needed"]
     assert rows["ratchets"][0]["Why"] == "a liked single"
     assert rows["monitor_artists"][0]["Artist"]
@@ -173,6 +173,7 @@ def test_every_section_has_rows_in_plain_language() -> None:
     assert rows["name_collisions"][0]["Name"] == "Jungle"
     assert rows["pending"][0]
     assert rows["unmapped"][-1]["Why"] == "no MusicBrainz match"
+    assert rows["unmapped"][-1]["Reason"] == "likearr couldn't match it"
 
 
 def test_an_artist_nobody_named_is_shown_by_its_mbid() -> None:
@@ -292,7 +293,7 @@ def test_a_saved_album_that_moved_to_a_release_in_this_plan_says_so_in_plain_tex
             pages=1,
         )
     )
-    why_cell = html.split("<td>")[-1]
+    why_cell = html.split("<td ")[-1]
     assert "Tease Me (album, 1992)" in why_cell and "<a" not in why_cell
 
 
@@ -632,3 +633,190 @@ def test_a_profile_widening_says_what_happens_to_monitor_new_albums_when_it_goes
         "not monitored; albums already monitored stay monitored."
     )
     assert rows[1]["Why"] == "a live album"
+
+
+def test_a_not_found_row_names_the_song_album_or_artist_and_where_it_came_from() -> None:
+    from likearr.web.plans import intent_labels
+    from tests.unit.fakes import album_intent, artist_intent, snapshot, spotify_album, track_intent
+
+    help_album = spotify_album("Help!", spotify_id="al-help", artists=("The Beatles",))
+    snap = snapshot(
+        tracks=[track_intent("Yesterday", help_album, spotify_id="t-yesterday", artists=("The Beatles",))],
+        albums=[album_intent(spotify_album("Awesome Mix", spotify_id="al-mix", artists=("Various Artists",)))],
+        artists=[artist_intent("Bon Iver", spotify_id="ar-bon")],
+    )
+    diff = _diff()
+    diff.unmapped[:] = [
+        Resolution(intent_key=key, status=ResolutionStatus.UNMAPPED, detail="no match")
+        for key in ("liked:t-yesterday", "saved:al-mix", "followed:ar-bon", "liked:gone")
+    ]
+
+    rows = section_rows(diff, "unmapped", artist_names={}, playlist_names={}, intents=intent_labels(snap))
+
+    assert [(r["What"], r["From"]) for r in rows] == [
+        ("The Beatles - Yesterday", "a liked song"),
+        ("Various Artists - Awesome Mix", "you saved the album"),
+        ("Bon Iver", "you follow the artist"),
+        ("liked:gone", ""),  # not in the last run's snapshot: the key is all there is
+    ]
+    assert all(r["Why"] == "no match" for r in rows)
+    assert all(r["Reason"] == "likearr couldn't match it" for r in rows)
+
+
+def _render_section(**context: object) -> str:
+    return (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_section.html")
+        .render(job_id="j", pages=1, **context)
+    )
+
+
+def test_every_plan_cell_carries_its_column_name_for_the_phone_layout() -> None:
+    row = {"Release": "Revolver (album, 1966)", "Artist": "The Beatles"}
+
+    html = _render_section(section={"name": "claim"}, rows=[row], columns=["Release", "Artist"])
+
+    assert '<td data-label="Release">Revolver (album, 1966)</td>' in html
+    assert '<td data-label="Artist">The Beatles</td>' in html
+
+
+def test_monitor_rows_sit_under_their_artist_with_a_never_monitor_text_button() -> None:
+    rows = [
+        {"Release": "Blood Bank", "Artist": "Bon Iver", "Wanted because": "you follow the artist", "_release": RG1},
+        {
+            "Release": "i,i",
+            "Artist": "Bon Iver",
+            "Wanted because": "you follow the artist",
+            "_release": "c2c2c2c2-1111-2222-3333-444444444444",
+        },
+        {
+            "Release": "Revolver",
+            "Artist": "The Beatles",
+            "Wanted because": "you saved the album",
+            "_deny_note": "Unsave it on Spotify to stop this",
+        },
+    ]
+    rows[0]["_profile"] = "Lean: studio albums and EPs"
+
+    html = _render_section(section={"name": "monitor"}, rows=rows, columns=["Release", "Artist", "Wanted because"])
+
+    assert html.count('class="artist-head"') == 2  # Bon Iver once, for both releases
+    assert (
+        '<b>Bon Iver</b><span class="new">New artist</span><span class="muted">Lean: studio albums and EPs</span>'
+        in html
+    )
+    assert html.count('<button type="submit" class="text small"') == 2
+    assert '<div class="a note">Unsave it on Spotify to stop this</div>' in html
+    assert "Found by" not in html
+
+
+def test_a_not_found_row_leads_with_its_plain_reason_and_keeps_the_resolver_message_in_details() -> None:
+    row = {
+        "What": "The Beatles - Yesterday",
+        "From": "a liked song",
+        "Reason": "MusicBrainz has no release by this artist with this title",
+        "Why": "no barcode; no release group found",
+    }
+
+    html = _render_section(section={"name": "unmapped"}, rows=[row], columns=["What", "From", "Reason", "Why"])
+
+    assert html.index("MusicBrainz has no release") < html.index("<details")
+    assert (
+        '<details class="quiet"><summary>Details</summary><p class="detail">no barcode; no release group found' in html
+    )
+
+
+def test_a_not_found_row_for_a_release_lidarr_lacks_is_named_by_that_release() -> None:
+    from likearr.web.plans import intent_labels
+    from tests.unit.fakes import rg, snapshot, spotify_album, track_intent
+
+    song = track_intent("Hello", spotify_album("25", artists=("Adele",)), spotify_id="t-hello", artists=())
+    diff = _diff()
+    diff.unmapped[:] = [
+        Resolution(
+            intent_key="liked:t-hello",
+            status=ResolutionStatus.UNMAPPED,
+            release_group=rg(RG1, "25", artist_name="Adele"),
+            step="lidarr:missing-release-group",
+            detail="Lidarr has 'Adele' but no album with that release group",
+        )
+    ]
+
+    row = section_rows(
+        diff, "unmapped", artist_names={}, playlist_names={}, intents=intent_labels(snapshot(tracks=[song]))
+    )[0]
+
+    assert (row["What"], row["From"]) == ("Adele - 25", "a liked song")
+
+
+def test_a_song_with_no_artist_of_its_own_is_named_by_its_album_artist_or_by_title_alone() -> None:
+    from likearr.web.plans import intent_labels
+    from tests.unit.fakes import snapshot, spotify_album, track_intent
+
+    snap = snapshot(
+        tracks=[
+            track_intent("Hello", spotify_album("25", artists=("Adele",)), spotify_id="t1", artists=()),
+            track_intent("Untitled", spotify_album("Bootleg", artists=()), spotify_id="t2", artists=()),
+        ]
+    )
+
+    labels = intent_labels(snap)
+
+    assert labels["liked:t1"][0] == "Adele - Hello"
+    assert labels["liked:t2"][0] == "Untitled"
+
+
+def test_the_existing_albums_cells_carry_their_column_names_for_the_phone_layout() -> None:
+    existing = {
+        "claim": [{"Album": "21", "Artist": "Adele", "why": "you saved the album"}],
+        "rest": [{"Album": "Help!", "Artist": "The Beatles", "rg": RG1, "held": "a lookup failed"}],
+        "held": 1,
+    }
+    html = (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_existing_albums.html")
+        .render(review={"existing": existing}, meta={"id": "j"})
+    )
+
+    assert '<td data-label="Wanted because">you saved the album</td>' in html
+    assert '<td class="note" data-label="Keep" title="a lookup failed">Held</td>' in html
+    # text and the held note in one element, so the phone grid keeps them together
+    assert '<td data-label="Artist"><span>The Beatles <span class="note">(a lookup failed)</span></span></td>' in html
+
+
+def test_a_not_found_row_left_out_by_a_setting_leads_with_that_setting() -> None:
+    from likearr.core.resolver import EXCLUDED_COMPILATION_STEP
+
+    diff = _diff()
+    diff.unmapped[:] = [
+        Resolution(intent_key="liked:t-jude", status=ResolutionStatus.UNMAPPED, step=EXCLUDED_COMPILATION_STEP)
+    ]
+
+    rows = section_rows(diff, "unmapped", artist_names={}, playlist_names={})
+
+    assert rows[0]["Reason"] == "Left out: a compilation"
+
+
+def test_the_counts_keep_unmonitors_a_guard_held_back_when_none_are_left() -> None:
+    html = (
+        Environment(loader=FileSystemLoader(Path(plans.__file__).parent / "templates"), autoescape=True)
+        .get_template("_plan_counts.html")
+        .render(
+            summary={
+                "add_artists": 0,
+                "monitor": 3,
+                "unmonitor": 0,
+                "ratchets": 0,
+                "monitor_artists": 0,
+                "set_new_items_none": 0,
+                "refresh_artists": 0,
+                "blocked_unmonitors": 4,
+                "claim": 0,
+                "disown": 0,
+                "projected_wanted": 3,
+            },
+            guarded=False,
+        )
+    )
+
+    assert "(+4 held back)" in html

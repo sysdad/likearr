@@ -1,17 +1,17 @@
-{# The plan's one action: Apply. Included twice by _plan_body.html (once right under the summary
-   cards, once at the bottom, after every section) so it's reachable without scrolling past a long
-   plan - both from this one partial, so they can never disagree. Needs `state`, `review`, `meta`. #}
-{% if state.reviewable and review.existing %}
-<div class="actions">
-  <button type="submit" class="primary" form="existing">Apply these changes…</button>
-</div>
-{% elif state.reviewable and review.changes %}
-<div class="actions">
-  <a class="button primary" href="/plan/{{ meta.id }}/apply">Apply these changes…</a>
-</div>
-{% elif state.reviewable %}
-<div class="actions">
-  <a class="button" href="/plan/{{ meta.id }}/apply">Apply anyway…</a>
-  <span class="note">Nothing would change in Lidarr; applying only records a run.</span>
+{# The plan's one action: Apply, in a bar that stays at the bottom of the screen while a long plan
+   scrolls, beside what applying leaves waiting for download. Included once, last, by
+   _plan_body.html. Needs `state`, `review`, `meta`, `summary`. #}
+{% if state.reviewable %}
+<div class="apply-bar">
+  <p class="note">{% if review.changes or review.existing %}After this, {% else %}Nothing would change in Lidarr; applying only records a run. After it, {% endif %}{{ summary.projected_wanted }} release{{ "" if summary.projected_wanted == 1 else "s" }} would be monitored with no files yet.</p>
+  <div class="actions">
+  {% if review.existing %}
+    <button type="submit" class="primary" form="existing">{% if review.changes %}Apply {{ review.changes }} change{{ "" if review.changes == 1 else "s" }}…{% else %}Apply…{% endif %}</button>
+  {% elif review.changes %}
+    <a class="button primary" href="/plan/{{ meta.id }}/apply">Apply {{ review.changes }} change{{ "" if review.changes == 1 else "s" }}…</a>
+  {% else %}
+    <a class="button" href="/plan/{{ meta.id }}/apply">Apply anyway…</a>
+  {% endif %}
+  </div>
 </div>
 {% endif %}

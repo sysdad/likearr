@@ -1,11 +1,30 @@
 <div id="rows-{{ section.name }}" class="section-rows"{% if counting %} hx-get="/plan/{{ job_id }}/section/{{ section.name }}?page={{ page }}" hx-include="#q-{{ section.name }}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
-  {% if rows %}
+  {% if rows and section.name == "monitor" %}
+  {% for artist, group in rows | groupby("Artist") %}
+  <div class="artist">
+    <div class="artist-head"><b>{{ artist }}</b>{% if group[0]._profile %}<span class="new">New artist</span><span class="muted">{{ group[0]._profile }}</span>{% endif %}</div>
+    {% for row in group %}
+    <div class="rel"{% if row._id %} id="{{ row._id }}"{% endif %}>
+      <div class="t">{{ row.Release }}</div>
+      <div class="r">{% set href = row.get("_href:Wanted because") %}{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ row["Wanted because"] }}</a>{% else %}{{ row["Wanted because"] }}{% endif %}</div>
+      {% if row._release %}<div class="a"><form method="post" action="/plan/{{ job_id }}/deny"><input type="hidden" name="release" value="{{ row._release }}"><button type="submit" class="text small" title="Never monitor this release: add it to [rules] deny_releases">Never monitor</button></form></div>{% elif row._deny_note %}<div class="a note">{{ row._deny_note }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  {% elif rows and section.name == "unmapped" %}
+  {% for row in rows %}
+  <div class="nf">
+    <div class="what">{{ row.What }}{% if row.From %} <span class="muted">{{ row.From }}</span>{% endif %}</div>
+    <p class="reason">{{ row.Reason }}</p>
+    {% if row.Why %}<details class="quiet"><summary>Details</summary><p class="detail">{{ row.Why }}</p></details>{% endif %}
+  </div>
+  {% endfor %}
+  {% elif rows %}
   <table class="plan-rows">
-    <thead><tr>{% for c in columns %}<th>{{ c }}</th>{% endfor %}{% if section.name == "monitor" %}<th></th>{% endif %}</tr></thead>
+    <thead><tr>{% for c in columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
     <tbody>
-    {% for row in rows %}<tr{% if row._id %} id="{{ row._id }}"{% endif %}>{% for c in columns %}<td>{% set href = row.get("_href:" ~ c) %}{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ row[c] }}</a>{% else %}{{ row[c] }}{% endif %}</td>{% endfor %}
-      {% if row._release %}<td><form method="post" action="/plan/{{ job_id }}/deny"><input type="hidden" name="release" value="{{ row._release }}"><button type="submit" title="Never monitor this release: add it to [rules] deny_releases">Not this one</button></form></td>{% elif row._deny_note %}<td class="note">{{ row._deny_note }}</td>{% endif %}
-    </tr>{% endfor %}
+    {% for row in rows %}<tr{% if row._id %} id="{{ row._id }}"{% endif %}>{% for c in columns %}<td data-label="{{ c }}">{% set href = row.get("_href:" ~ c) %}{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ row[c] }}</a>{% else %}{{ row[c] }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
     </tbody>
   </table>
   {% else %}

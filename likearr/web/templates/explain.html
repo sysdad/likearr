@@ -2,21 +2,19 @@
 {% block title %}{% if answered %}Look up: {{ query }}{% else %}Look up{% endif %} - likearr{% endblock %}
 {% block content %}
 {% from "_macros.html" import state_pill %}
-<h1>{% if answered %}Look up: {{ query }}{% else %}Look up{% endif %}</h1>
-<p class="subtitle">Why is a song, album or artist in Lidarr - or not?</p>
+<h1>Why is it in Lidarr, or not?</h1>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
-<form method="get" action="/explain" class="explain card">
-  <label for="query">Artist, album, song or MusicBrainz id</label>
+<form method="get" action="/explain" class="explain">
   <input id="query" name="query" type="search" value="{{ query }}" maxlength="200" required autofocus
-    placeholder="Why is this song, album or artist here, or not?">
+    aria-label="Artist, album, song or MusicBrainz id" placeholder="Artist, album, song or MusicBrainz id">
   <button type="submit" class="primary">Look up</button>
 </form>
 {% if answered %}
   <div class="lookup-bar">
-    {% if report %}<p class="note caption">As of the last run, {{ as_of | when }} ({{ run_label }}).</p>{% endif %}
+    {% if report %}<p class="caption">As of the last run, {{ as_of | when }} ({{ run_label }}).</p>{% else %}<span></span>{% endif %}
     <form method="post" action="/explain" class="inline">
       <input type="hidden" name="query" value="{{ query }}">
-      <button type="submit" class="small" title="Reads Spotify and Lidarr as they are now; takes a few minutes once the first check has run, and changes nothing">Check against live Spotify and Lidarr</button>
+      <button type="submit" class="text small" title="Reads Spotify and Lidarr as they are now; takes a few minutes once the first check has run, and changes nothing">Check against live Spotify and Lidarr</button>
     </form>
   </div>
   {% if report %}

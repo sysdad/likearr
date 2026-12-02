@@ -544,7 +544,7 @@ DENIED_RG = "0b9c1c6e-5b1a-4d1e-9f2a-3c4d5e6f7a8b"
 
 
 def _deny(ctx: Context, *rg_mbids: str) -> None:
-    """What the web UI's "Not this one" does between plan and apply: edit `[rules] deny_releases`."""
+    """What the web UI's "Never monitor" does between plan and apply: edit `[rules] deny_releases`."""
     ctx.config = replace(ctx.config, rules=replace(ctx.config.rules, deny_releases=rg_mbids))
 
 
@@ -578,7 +578,7 @@ def test_a_diff_planned_before_a_release_was_denied_is_refused(tmp_path: Path, s
 
 
 def test_a_denied_release_of_a_followed_artist_is_not_monitored(tmp_path: Path, sink: CapturingSink) -> None:
-    """`deny_releases` reaches the followed catalogue, so "Not this one" on a
+    """`deny_releases` reaches the followed catalogue, so "Never monitor" on a
     followed artist's EP keeps it out of Lidarr while the rest of the catalogue is monitored."""
     source, lookup, lidarr = followed_world()
     with make_context(tmp_path, source=source, lookup=lookup, lidarr=lidarr, sink=sink) as ctx:

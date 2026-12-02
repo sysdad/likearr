@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from likearr.core.diff import config_changes
-from likearr.core.explain import deniable, deny_note, describe_step
+from likearr.core.explain import deniable, deny_note, describe_step, resolution_outcome
 from likearr.models import (
     APPLIED_STATUSES,
     RESOLVER_VERSION,
@@ -37,9 +37,11 @@ from likearr.models import (
     Reason,
     ReasonKind,
     Resolution,
+    SourceSnapshot,
 )
 from likearr.playlist_names import playlist_url
 from likearr.web.jobs import JobMeta, JobState
+from likearr.web.unmatched import reason_for
 
 __all__ = [
     "EXPIRE_AFTER",
@@ -51,6 +53,7 @@ __all__ = [
     "apply_ended",
     "describe_reasons",
     "describe_step",
+    "intent_labels",
     "plan_state",
     "plan_token",
     "plan_token_of_file",
@@ -409,7 +412,7 @@ SECTIONS: dict[str, Section] = {
         Section("guards", "Guards", ""),
         Section("name_collisions", "Name collisions", "Wanted artists skipped because Lidarr holds the name."),
         Section("pending", "Waiting", "Liked singles waiting for their album."),
-        Section("unmapped", "Not found", ""),
+        Section("unmapped", "Not found", "Nothing changes for these."),
     )
 }
 
@@ -418,10 +421,38 @@ def _artist(mbid: str, names: Mapping[str, str]) -> str:
     return names.get(mbid, mbid)
 
 
-def _unresolved(item: Any) -> dict[str, str]:
-    what = item.intent_key
+def intent_labels(snapshot: SourceSnapshot) -> dict[str, tuple[str, Reason]]:
+    """Each Spotify item's reason key to "Artist - Title" and its reason, from a run's snapshot:
+    what a "Not found" row is called instead of its bare key."""
+    out: dict[str, tuple[str, Reason]] = {}
+    for t in snapshot.tracks:
+        artists = t.artist_names or t.album.artist_names
+        out.setdefault(t.reason.key, (f"{artists[0]} - {t.name}" if artists else t.name, t.reason))
+    for a in snapshot.albums:
+        artists = a.album.artist_names
+        out.setdefault(a.reason.key, (f"{artists[0]} - {a.album.name}" if artists else a.album.name, a.reason))
+    for f in snapshot.artists:
+        out.setdefault(f.reason.key, (f.name, f.reason))
+    return out
+
+
+def _unresolved(
+    item: Any, labels: Mapping[str, tuple[str, Reason]], playlist_names: Mapping[str, str]
+) -> dict[str, str]:
+    """A "Not found" row. One that names a release (Lidarr has the artist but not this album) is
+    called by that release; otherwise by the Spotify item behind it."""
     why = getattr(item, "detail", "") or str(getattr(item, "status", ""))
-    return {"What": what, "Why": why}
+    reason = reason_for(str(getattr(item, "step", "")), resolution_outcome(item)).label
+    named = labels.get(item.intent_key)
+    rg = getattr(item, "release_group", None)
+    if rg is not None and getattr(item, "step", "").startswith("lidarr:"):
+        what = f"{rg.artist_name} - {rg.title}" if rg.artist_name else rg.title
+    elif named is not None:
+        what = named[0]
+    else:
+        what = item.intent_key
+    source = describe_reasons({named[1]}, playlist_names) if named is not None else ""
+    return {"What": what, "From": source, "Reason": reason, "Why": why}
 
 
 def section_rows(
@@ -433,28 +464,43 @@ def section_rows(
     release_titles: Mapping[str, str] | None = None,
     where: Whereabouts | None = None,
     on_disk: Mapping[str, str] | None = None,
+    intents: Mapping[str, tuple[str, Reason]] | None = None,
+    fold_artists: bool = False,
 ) -> list[dict[str, str]]:
     """One section of `diff` as rows of plain-language columns, in the diff's own order.
 
     `on_disk` (`on_disk_labels`) adds the unmonitor rows' "On disk" column; ``None``, no column.
+    `intents` (`intent_labels`) names the "Not found" rows; a key it lacks is shown as it is.
+    `fold_artists` is for the review page, which shows each release under its artist: the monitor
+    rows are sorted by artist so one artist's releases sit together, and the artists to add that
+    have a release to monitor are left out of their own section (their profile is on the artist's
+    label instead).
 
-    A key starting with ``_`` is not a column. ``_href:<Column>`` makes that column's cell a link;
-    ``_release`` carries what a monitor row's "Not this one" needs, and is set only where the
+    A key starting with ``_`` is not a column. ``_profile`` is the metadata profile of a monitor
+    row's artist when the plan adds that artist. ``_href:<Column>`` makes that column's cell a link;
+    ``_release`` carries what a monitor row's "Never monitor" needs, and is set only where the
     button would work (`deniable`); ``_deny_note`` says where the choice lives instead.
     """
     if name == "add_artists":
-        return [{"Artist": a.name or a.artist_mbid, "Profile": _PROFILES[a.profile]} for a in diff.add_artists]
+        with_releases = {m.key.artist_mbid for m in diff.monitor} if fold_artists else set()
+        return [
+            {"Artist": a.name or a.artist_mbid, "Profile": _PROFILES[a.profile]}
+            for a in diff.add_artists
+            if a.artist_mbid not in with_releases
+        ]
     where = where or Whereabouts()
     if name == "monitor":
+        profiles = {a.artist_mbid: _PROFILES[a.profile] for a in diff.add_artists}
         rows = []
         for m in diff.monitor:
             row = {
                 "Release": where.label(m.key.rg_mbid, m.title),
                 "Artist": _artist(m.key.artist_mbid, artist_names),
                 "Wanted because": describe_reasons(m.reasons, playlist_names),
-                "Found by": describe_step(m.step),
                 "_id": f"monitor-{m.key.rg_mbid}",
             }
+            if m.key.artist_mbid in profiles:
+                row["_profile"] = profiles[m.key.artist_mbid]
             if deniable(m.reasons):
                 row["_release"] = m.key.rg_mbid
             else:
@@ -463,6 +509,8 @@ def section_rows(
             if link:
                 row["_href:Wanted because"] = link
             rows.append(row)
+        if fold_artists:
+            rows.sort(key=lambda r: r["Artist"].casefold())
         return rows
     if name == "claim":
         return [
@@ -540,7 +588,7 @@ def section_rows(
     if name == "pending":
         return [_pending(p) for p in diff.pending]
     if name == "unmapped":
-        return [_unresolved(u) for u in diff.unmapped]
+        return [_unresolved(u, intents or {}, playlist_names) for u in diff.unmapped]
     raise KeyError(name)
 
 

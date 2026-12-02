@@ -37,9 +37,9 @@ DEFAULT_OUT_DIR = REPO_ROOT / "docs" / "images"
 
 # (screenshot name, path (may hold "{plan_id}"), crop height in px)
 SHOTS: list[tuple[str, str, int]] = [
-    ("status", "/", 790),
-    ("review-changes", "/plan/{plan_id}", 1310),
-    ("look-up", "/explain?query=Abbey+Road", 605),
+    ("status", "/", 1010),
+    ("review-changes", "/plan/{plan_id}", 1000),
+    ("look-up", "/explain?query=Abbey+Road", 700),
 ]
 
 
@@ -57,6 +57,8 @@ def take_screenshots(password: str, plan_id: str, out_dir: Path, *, base_url: st
         page.keyboard.press("Enter")
         page.wait_for_url(f"{base_url}/", timeout=15000)
         for name, path, height in SHOTS:
+            # The viewport is the crop height, so the review's sticky Apply bar sits at the bottom edge.
+            page.set_viewport_size({"width": 1280, "height": height})
             page.goto(base_url + path.format(plan_id=plan_id), timeout=15000)
             page.wait_for_load_state("networkidle", timeout=15000)
             page.screenshot(

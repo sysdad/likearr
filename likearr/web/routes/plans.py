@@ -1,5 +1,5 @@
 """Check for changes and Apply changes: the plan pages' routes - starting a dry run, reviewing
-its plan section by section, applying it, and "Not this one".
+its plan section by section, applying it, and "Never monitor".
 
 Split out of `likearr.web.app`; `create_app` mounts `ROUTES` where these routes always
 stood in its list, and passes `AFTER` to `_Web` for the file count and names after a check.
@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -25,7 +26,7 @@ from likearr.core.adopt import choose
 from likearr.core.cron import next_fire
 from likearr.core.explain import deniable, deny_note, release_label
 from likearr.fsio import write_atomic
-from likearr.models import Diff, HealthRecord, ResolutionStatus
+from likearr.models import Diff, HealthRecord, Reason, ResolutionStatus
 from likearr.shell.adopt_io import ExistingAlbums, read_existing
 from likearr.shell.diff_io import DiffFileError, diff_summary
 from likearr.shell.last_run import facts_path
@@ -43,6 +44,7 @@ from likearr.web.plans import (
     applied_since,
     apply_ended,
     describe_reasons,
+    intent_labels,
     on_disk_labels,
     plan_state,
     plan_token_of_file,
@@ -120,6 +122,7 @@ def _plan_page_context(web: _Web, config: Config, error: str = "") -> dict[str, 
         "next_fire": fire,
         "schedule": schedule,
         "plans": plans,
+        "waiting": plans[0] if plans and plans[0]["state"].reviewable else None,
         "error": error,
     }
 
@@ -194,6 +197,8 @@ class _RowNames:
     on_disk: dict[str, str] | None = None
     """Release group to "12 files on disk (stay where they are)", for the unmonitor rows."""
     counting: bool = False
+    intents: dict[str, tuple[str, Reason]] = field(default_factory=dict)
+    """Reason key to "Artist - Title" and its reason, from the last run (`intent_labels`)."""
 
 
 # ---------------------------------------------------------------- after a check: files, then names
@@ -290,7 +295,9 @@ def _names(web: _Web, config: Config, diff: Diff, plan_id: str = "") -> _RowName
     desired_reasons: dict[str, str] = {}
     live: frozenset[str] | None = None
     unmatched: frozenset[str] = frozenset()
+    intents: dict[str, tuple[str, Reason]] = {}
     if last is not None:
+        intents = intent_labels(last.snapshot)
         for release in last.desired.releases.values():
             rg = release.release_group
             labels[rg.mbid] = release_label(
@@ -328,6 +335,7 @@ def _names(web: _Web, config: Config, diff: Diff, plan_id: str = "") -> _RowName
         where=where,
         on_disk=on_disk,
         counting=counting,
+        intents=intents,
     )
 
 
@@ -340,6 +348,8 @@ def _section_context(diff: Diff, name: str, names: _RowNames, job_id: str, query
         release_titles=names.titles,
         where=names.where,
         on_disk=names.on_disk,
+        intents=names.intents,
+        fold_artists=True,
     )
     shown, matched, pages = select_rows(rows, query=query, page=page)
     return {
@@ -497,11 +507,25 @@ def _review_context(web: _Web, config: Config, meta: JobMeta, diff: Diff, state:
         "summary": summary,
         "changes": _changes(diff, summary),
         "guarded": diff.guarded and bool(diff.unmonitor),
+        "auto_applies": _auto_applies(config),
         "replaced": replaced_count(diff, names.where),
         "accept_shrink": diff.accept_shrink,
         "sections": [_section_context(diff, name, names, meta.id, "", 1) for name in SECTIONS],
         "diff_path": str(web.runner.diff_path(meta.id)),
     }
+
+
+def _auto_applies(config: Config) -> bool:
+    """Whether the next scheduled run applies what a check found: the schedule is on and a reviewed
+    apply has already happened (scheduled runs do nothing before the first)."""
+    if not config.schedule.enabled or not config.state_db.is_file():
+        return False
+    try:
+        with SqliteState(config.state_db) as state:
+            return state.first_apply_at() is not None
+    except sqlite3.Error:
+        # A locked or unreadable database only drops this note; the review itself still renders.
+        return False
 
 
 def _job_review(web: _Web, meta: JobMeta) -> dict[str, Any] | None:
@@ -660,7 +684,7 @@ async def plan_apply(request: Request) -> Response:
 
 
 async def plan_deny(request: Request) -> Response:
-    """ "Not this one": add a release group to `[rules] deny_releases`, through the settings confirm.
+    """ "Never monitor": add a release group to `[rules] deny_releases`, through the settings confirm.
 
     The change goes through the same validated write as any settings save, and its second confirm
     (a refused release re-resolves the songs that landed on it). It never re-plans by itself:
@@ -680,7 +704,7 @@ async def plan_deny(request: Request) -> Response:
     if not deniable(reasons):
         # The button is not drawn on such a row; a stale page or a hand-made post still
         # must not write a refusal that changes nothing.
-        request.session["flash"] = f"Not this one can't stop {release}: {deny_note(reasons)}"
+        request.session["flash"] = f"Never monitor can't stop {release}: {deny_note(reasons)}"
         return RedirectResponse(f"/plan/{found[0].id}", status_code=303)
     return _deny(request, web, release)
 

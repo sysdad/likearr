@@ -487,11 +487,11 @@ def test_history_rows_link_to_their_run_page(client: TestClient, data_dir: Path)
 
 
 def test_a_long_history_message_is_truncated_with_the_full_text_in_title(client: TestClient, data_dir: Path) -> None:
-    """The history table's Message cell, not the full-text note `_run.html` shows for the one run
-    Status singles out (Last applied / Most recent) - that one is meant to be read in full."""
+    """The history table's Kind cell notes a failure, cut short, with the full text in `title`;
+    not the full-text note `_run.html` shows for one run - that one is meant to be read in full."""
     long_message = "error: " + "z" * 500
     with SqliteState(data_dir / "state.sqlite") as state:
-        state.record_run(_record(ts=int(NOW.timestamp()) - 60, message=long_message), None)
+        state.record_run(_record(ts=int(NOW.timestamp()) - 60, status=RunStatus.ERROR, message=long_message), None)
     _login(client)
 
     page = client.get("/").text
@@ -510,15 +510,16 @@ def test_status_shows_the_next_cron_fire_in_the_crontab_timezone(client: TestCli
     assert "Wed 23 Sep 18:20 EDT" in page
 
 
-def test_status_shows_the_spotify_reauth_date(client: TestClient) -> None:
+def test_status_shows_the_spotify_reauth_date(client: TestClient, data_dir: Path) -> None:
+    _in_sync(data_dir)
     _login(client)
 
     page = client.get("/").text
 
     # Authorized 2026-09-20 00:00 UTC, so due 2027-03-20 00:00 UTC: 20:00 the evening before in New York.
     assert "due by Fri 19 Mar 20:00 EDT" in page
-    # 177 days out: well outside the warn window, so the banner still says nothing needs you.
-    assert "nothing needs you" in page
+    # 177 days out: well outside the warn window, so the headline still says nothing needs you.
+    assert "Nothing needs you" in page
 
 
 def _set_authorized_at(data_dir: Path, authorized_at: datetime) -> None:
@@ -537,26 +538,27 @@ def _set_authorized_at(data_dir: Path, authorized_at: datetime) -> None:
 
 
 def test_status_banner_shows_the_reauth_date_when_it_is_due_soon(client: TestClient, data_dir: Path) -> None:
-    """A re-authorization due within the warn window is the banner's business, not a loose
-    line underneath it that a green "nothing needs you" headline could contradict."""
+    """A re-authorization due within the warn window is the headline block's business, not a loose
+    line elsewhere that a "nothing needs you" headline could contradict."""
+    _in_sync(data_dir)
     _set_authorized_at(data_dir, datetime(2026, 4, 13, 18, 0, tzinfo=UTC))  # due 2026-10-13, in 20 days
     _login(client)
 
     page = client.get("/").text
 
-    assert "nothing needs you" not in page
-    assert page.count("re-authorize by") == 1  # the banner, and nowhere else
-    assert '<a href="/settings">Settings</a>' in page
-    assert "All good." in page  # the run itself was fine: still the green banner
+    assert page.count("re-authorize by") == 1  # the headline block, and nowhere else
+    assert '<a href="/settings#spotify">Settings</a>' in page
+    assert "In sync with Spotify" in page  # the run itself was fine: the headline stays quiet
 
 
 def test_status_banner_says_nothing_needs_you_well_before_the_warn_window(client: TestClient, data_dir: Path) -> None:
+    _in_sync(data_dir)
     _set_authorized_at(data_dir, datetime(2026, 5, 22, 18, 0, tzinfo=UTC))  # due 2026-11-22, in 60 days
     _login(client)
 
     page = client.get("/").text
 
-    assert "nothing needs you" in page
+    assert "Nothing needs you" in page
     assert "re-authorize" not in page.lower()
 
 
@@ -565,16 +567,17 @@ def test_status_banner_says_reauth_was_due_for_an_expired_token_and_stays_green(
 ) -> None:
     """An expired token stays out of `glance.problems`, so the
     banner keeps mirroring Home Assistant - it names the date that passed but does not turn amber
-    on its own. Confirmed here: the last published run in `data_dir` is OK, so the banner is still
-    "All good.", not amber, even though the token is 10 days overdue."""
+    on its own. Confirmed here: the last published run in `data_dir` is OK, so the headline is still
+    "In sync", not amber, even though the token is 10 days overdue."""
+    _in_sync(data_dir)
     _set_authorized_at(data_dir, datetime(2026, 3, 13, 18, 0, tzinfo=UTC))  # due 2026-09-13, 10 days ago
     _login(client)
 
     page = client.get("/").text
 
     assert page.count("was due") == 1
-    assert "All good." in page
-    assert "nothing needs you" not in page
+    assert "In sync with Spotify" in page
+    assert "Needs attention" not in page
 
 
 def test_status_banner_lists_the_run_problem_and_the_reauth_sentence_together(
@@ -1256,12 +1259,19 @@ STATUS_FIRST_APPLY_LINE = "Starts after you first review and apply changes"
 
 
 def _card(page: str, card_id: str) -> str:
+    """The Status block with this id: the headline's pending note, or (for the schedule's own
+    entries) the whole schedule list."""
+    if card_id in {"automatic-runs", "last-change"}:
+        start = page.index('id="schedule"')
+        return page[start : page.index("</section>", start)]
     start = page.index(f'id="{card_id}"')
-    return page[
-        start : page.index('<div class="card stat"', start + 1)
-        if '<div class="card stat"' in page[start + 1 :]
-        else None
-    ]
+    return page[start : page.index("</div>", start)]
+
+
+def _in_sync(data_dir: Path) -> None:
+    """Make the newest run an apply that changed nothing, so no check waits for review."""
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - 60, counts={"liked_tracks": 2500}), None)
 
 
 def _scheduled_fire(data_dir: Path, state: str, log: str = "") -> str:
@@ -1298,7 +1308,7 @@ def test_automatic_runs_when_paused_gives_the_reason_and_a_link_to_resume(client
 
     assert "Paused" in card and "away" in card
     assert '<a href="/settings#schedule">Resume in Settings</a>' in card
-    assert "Run and apply now" not in card
+    assert "Run and apply now" not in client.get("/").text
 
 
 def test_automatic_runs_shows_a_finished_last_fire_quietly(client: TestClient, data_dir: Path) -> None:
@@ -1307,8 +1317,8 @@ def test_automatic_runs_shows_a_finished_last_fire_quietly(client: TestClient, d
 
     card = _card(client.get("/").text, "automatic-runs")
 
-    assert "Last: finished 1 h ago" in card
-    assert f'<a href="/jobs/{job_id}">details</a>' in card
+    assert "Finished 1 h ago" in card
+    assert f'<a href="/jobs/{job_id}">Details</a>' in card
     assert "tone-warn" not in card
 
 
@@ -1318,7 +1328,7 @@ def test_automatic_runs_shows_a_skipped_fire_with_its_reason(client: TestClient,
 
     card = _card(client.get("/").text, "automatic-runs")
 
-    assert "Last: skipped 1 h ago - another likearr command holds the run lock" in card
+    assert "Skipped 1 h ago - another likearr command holds the run lock" in card
     assert "tone-warn" in card
 
 
@@ -1328,7 +1338,7 @@ def test_automatic_runs_shows_a_failed_fire_in_the_warning_style(client: TestCli
 
     card = _card(client.get("/").text, "automatic-runs")
 
-    assert "Last: failed 1 h ago" in card
+    assert "Failed 1 h ago" in card
     assert "tone-warn" in card
 
 
@@ -1338,7 +1348,7 @@ def test_automatic_runs_has_no_last_line_before_the_first_fire(client: TestClien
     card = _card(client.get("/").text, "automatic-runs")
 
     assert "Next:" in card
-    assert "Last:" not in card
+    assert "Last run" not in card
 
 
 def test_last_change_says_what_the_last_apply_did_and_links_what_changed(client: TestClient, data_dir: Path) -> None:
@@ -1414,10 +1424,11 @@ def test_pending_changes_shows_a_check_newer_than_the_last_apply(client: TestCli
 
     card = _card(client.get("/").text, "pending")
 
-    assert "A check found 4 to monitor." in card
-    assert '<a href="/plan">Review changes</a>' in card
+    assert "<h1>4 changes are waiting for you</h1>" in card
+    assert "found 4 to monitor." in card
     assert "The next automatic run applies these." in card
-    assert "tone-warn" not in card
+    assert 'class="warn"' not in card
+    assert '<a class="button primary" href="/plan">Review changes</a>' in client.get("/").text
 
 
 def test_pending_changes_is_hidden_once_the_newest_run_applied(client: TestClient, data_dir: Path) -> None:
@@ -1428,7 +1439,7 @@ def test_pending_changes_is_hidden_once_the_newest_run_applied(client: TestClien
     page = client.get("/").text
 
     assert 'id="pending"' not in page
-    assert "Pending changes" not in page
+    assert "waiting for you" not in page
 
 
 def test_pending_changes_says_a_guard_holds_unmonitors_back(client: TestClient, data_dir: Path) -> None:
@@ -1444,7 +1455,7 @@ def test_pending_changes_says_a_guard_holds_unmonitors_back(client: TestClient, 
     card = _card(client.get("/").text, "pending")
 
     assert "a guard holds some unmonitors back" in card
-    assert "tone-warn" in card
+    assert 'class="warn"' in card
 
 
 def test_pending_changes_says_the_unmonitor_cap_holds_them_back(client: TestClient, data_dir: Path) -> None:
@@ -1471,7 +1482,7 @@ def test_the_runs_table_says_check_and_applied(client: TestClient) -> None:
 
     history = client.get("/").text.split('id="history"', 1)[1]
 
-    assert "<td>check</td>" in history and "<td>applied</td>" in history
+    assert "<td>Check, waiting for review</td>" in history and "<td>Applied</td>" in history
     assert "dry run" not in history
 
 
@@ -1515,9 +1526,10 @@ def test_paused_by_hand_with_no_timestamp_says_off_in_config_not_an_unknown_time
 # ---------------------------------------------------------------- live schedule preview
 
 
-def test_the_all_good_banner_notes_a_failed_scheduled_fire(client: TestClient, data_dir: Path) -> None:
-    """A scheduled fire that failed without reaching Home Assistant leaves the banner green, but it
+def test_the_in_sync_headline_notes_a_failed_scheduled_fire(client: TestClient, data_dir: Path) -> None:
+    """A scheduled fire that failed without reaching Home Assistant leaves the headline quiet, but it
     no longer says nothing needs you: it notes the failure and links to the job."""
+    _in_sync(data_dir)
     job_id = "2026-09-23T17-00-00Z-f1f1f1"
     job_dir = data_dir / "ui" / "jobs" / job_id
     job_dir.mkdir(parents=True)
@@ -1539,8 +1551,8 @@ def test_the_all_good_banner_notes_a_failed_scheduled_fire(client: TestClient, d
     page = client.get("/").text
 
     glance = page[page.index("At a glance") : page.index('id="history"')]
-    assert "All good." in glance
-    assert "nothing needs you" not in glance
+    assert "In sync with Spotify" in glance
+    assert "Nothing needs you" not in glance
     assert f'The last scheduled run failed: <a href="/jobs/{job_id}">' in glance
 
 
@@ -1887,8 +1899,8 @@ def test_explain_answers_at_once_from_the_last_run(client: TestClient, data_dir:
     assert "As of the last run" in page
     assert "(a dry run)" in page and "(an apply)" not in page
     assert "You liked &#34;Busy Earnin&#39;&#34; by Jungle" in page
-    assert '<span class="pill tone-warn">Skipped (name collision)</span>' in page
-    assert '<span class="pill tone-warn">Looks like a wrong match</span>' in page
+    assert '<span class="chip attn">Skipped (name collision)</span>' in page
+    assert '<span class="chip attn">Looks like a wrong match</span>' in page
     assert "<dt>In Lidarr</dt><dd>Not added: Lidarr already has a different Jungle" in page
     assert "<dt>Matched to</dt><dd>Jungle (album, 1969) by Jungle" in page
     assert 'href="https://musicbrainz.org/artist/59074e0f-ede4-4ff1-bee2-cbfd3a273095"' in page
@@ -2335,12 +2347,11 @@ def test_status_leads_with_health_last_run_and_next_run(client: TestClient) -> N
 
     assert page.index("At a glance") < page.index('id="history"')
     glance = page[page.index("At a glance") : page.index('id="history"')]
-    assert "All good." in glance
-    assert "The last run went fine, and nothing needs you." in glance
+    assert "<h1>4 changes are waiting for you</h1>" in glance  # the newest run is the fixture's check
+    assert "found 4 to monitor" in glance
     assert "Home Assistant" not in glance
-    assert "A check found 4 to monitor" in glance  # the newest run is the fixture's check
-    assert "Automatic runs" in glance
-    assert "More detail after the next run" in glance  # no last-run facts yet: the record's counts
+    assert "Automatic runs" in page
+    assert "More detail after the next run" in page  # no last-run facts yet: the record's counts
 
 
 def test_status_needs_attention_for_what_home_assistant_would_flag(client: TestClient, data_dir: Path) -> None:
@@ -2360,9 +2371,9 @@ def test_status_needs_attention_for_what_home_assistant_would_flag(client: TestC
 
     assert "Needs attention" in page
     assert (
-        '<a href="#collisions">likearr skipped Jungle: a different artist with the same name is already in '
-        "Lidarr - see below.</a>"
+        "<h1>likearr skipped Jungle: a different artist with the same name is already in Lidarr - see below.</h1>"
     ) in page
+    assert '<a class="button primary" href="#collisions">See what happened</a>' in page
     assert 'id="collisions"' in page
 
 
@@ -2400,7 +2411,7 @@ def test_status_counts_coverage_and_links_what_could_not_be_matched(client: Test
     page = client.get("/").text
     unmatched = client.get("/unmatched").text
 
-    assert "% downloaded" in page
+    assert '<a href="/unmatched">1 song, album or follow</a>' in page
     assert '<a href="/unmatched#unmatched">Couldn\'t be matched</a>' in page
     assert "<strong>Nobody - Lost Album</strong>" in unmatched
 
@@ -2411,14 +2422,14 @@ def test_status_charts_coverage_once_two_days_are_recorded(client: TestClient, d
     _login(client)
     with SqliteState(data_dir / "state.sqlite") as state:
         state.record_coverage(CoveragePoint(day=date(2026, 9, 1), releases=10, monitored=8, downloaded=4))
-    assert "Downloaded over time" not in client.get("/").text
+    assert 'class="spark"' not in client.get("/").text
 
     with SqliteState(data_dir / "state.sqlite") as state:
         state.record_coverage(CoveragePoint(day=date(2026, 9, 8), releases=10, monitored=9, downloaded=7))
     page = client.get("/").text
 
-    assert "Downloaded over time" in page
-    assert "40% on 01 Sep 2026, 70% on 08 Sep 2026" in page
+    assert 'class="spark"' in page
+    assert "Percent downloaded: 40% on 01 Sep 2026, 70% on 08 Sep 2026" in page
     assert 'points="0.0,60.0 100.0,30.0"' in page
 
 
@@ -2465,15 +2476,16 @@ def _many_unmatched() -> list[Any]:
     return tracks
 
 
-def test_the_unmatched_page_opens_on_cards_and_the_first_page_of_each_part(client: TestClient, data_dir: Path) -> None:
+def test_the_unmatched_page_opens_on_the_count_and_the_first_page_of_each_part(
+    client: TestClient, data_dir: Path
+) -> None:
     _record_unmatched_run(data_dir, tracks=_many_unmatched(), step="track:album:search")
     _login(client)
 
     page = client.get("/unmatched").text
 
-    card = '<a href="#unmatched">Couldn&#39;t be matched</a></span><span class="value tone-warn">43</span>'
-    assert card in page
-    assert "songs, albums or follows · 32 releases" in page
+    assert "<h1>43 things couldn't be added</h1>" in page
+    assert 'class="stats' not in page and "<th>" not in page  # no tiles, no tables
     assert page.count("<strong>") == 25
     assert "Page 1 of 2" in page
     assert "MusicBrainz has no release by this artist with this title" in page
@@ -2495,34 +2507,40 @@ def test_the_unmatched_rows_group_songs_by_album(client: TestClient, data_dir: P
     assert "https://musicbrainz.org/search?query=releasegroup" in rows
 
 
-def test_each_section_heading_says_its_card_s_numbers_in_its_card_s_words(client: TestClient, data_dir: Path) -> None:
-    """A heading and its card never disagree, nor count different things."""
-    import re
-
+def test_the_headline_and_status_count_the_same_things(client: TestClient, data_dir: Path) -> None:
+    """The page's title and Status's "Couldn't be added" never disagree, and a reason's heading
+    counts its rows."""
     _record_unmatched_run(data_dir, tracks=_many_unmatched(), step="track:album:search")
     _login(client)
+
+    page = client.get("/unmatched").text
+    status = client.get("/").text
+
+    assert "<h1>43 things couldn't be added</h1>" in page
+    assert '<a href="/unmatched">43 songs, albums or follows</a>' in status
+    assert '<h2>MusicBrainz has no release by this artist with this title <span class="n">32</span></h2>' in page
+
+
+def test_empty_groups_are_summed_up_in_one_closing_sentence(client: TestClient, data_dir: Path) -> None:
+    _record_unmatched_run(data_dir, step="track:album:search")
+    _login(client)
+
     page = client.get("/unmatched").text
 
-    cards = dict(re.findall(r'<a href="#[a-z]+">([^<]+)</a></span><span class="value[^"]*">(\d+)</span>', page))
-    headings = dict(re.findall(r"<h2>([^:<]+): (\d+) (?:song|songs),", page))
-    assert headings == {"Couldn&#39;t be matched": "43"}
-    assert all(cards[title] == n for title, n in headings.items()), (cards, headings)
-    card_subs = re.findall(r'<span class="sub">[^<]* · ([^<]+)</span>', page)
-    heading_subs = re.findall(r'<span class="note">· ([^<]+?)</span></h2>', page)
-    assert heading_subs == ["32 releases"] and heading_subs[0] in card_subs
-    assert "(32 releases)" in page  # a reason's heading counts its rows, and says in what
+    assert (
+        '<p class="tail">Nothing shares an artist name with another, was left out by your settings, '
+        "is waiting for an album, or failed a lookup this run.</p>"
+    ) in page
 
 
-def test_a_filtered_section_keeps_its_card_s_numbers_and_says_how_many_match(
-    client: TestClient, data_dir: Path
-) -> None:
+def test_a_filtered_section_counts_the_rows_that_match(client: TestClient, data_dir: Path) -> None:
     _record_unmatched_run(data_dir, tracks=_many_unmatched(), step="track:album:search")
     _login(client)
 
     rows = client.get("/unmatched/rows", params={"q": "song 7"}).text
 
-    assert "<h2>Couldn&#39;t be matched: 43 songs, albums or follows" in rows
-    assert "· 32 releases · 1 matches the filters</span></h2>" in rows
+    assert '<span class="n">1</span></h2>' in rows
+    assert rows.count("<strong>") == 1
 
 
 def test_an_unmatched_part_pages_on_its_own(client: TestClient, data_dir: Path) -> None:
@@ -2612,32 +2630,14 @@ def test_status_and_the_unmatched_list_share_the_parsed_last_run(
     assert len(reads) == 2
 
 
-def _in_lidarr_card(page: str) -> str:
-    start = page.index('<span class="label">In Lidarr</span>')
-    return page[start : page.index("</div>", start)]
-
-
-def test_missing_shows_the_same_in_lidarr_meter_as_status(client: TestClient, data_dir: Path) -> None:
+def test_not_added_does_not_repeat_the_library_block_status_shows(client: TestClient, data_dir: Path) -> None:
     _record_unmatched_run(data_dir)
     _login(client)
 
-    status_page = client.get("/").text
     unmatched_page = client.get("/unmatched").text
 
-    status_card = _in_lidarr_card(status_page)
-    unmatched_card = _in_lidarr_card(unmatched_page)
-    assert status_card == unmatched_card
-    assert "% downloaded" in unmatched_card
-    assert 'class="meter"' in unmatched_card
-    assert unmatched_page.index('<span class="label">In Lidarr</span>') < unmatched_page.index('class="stats five"')
-
-
-def test_missing_shows_no_meter_without_a_run(client: TestClient) -> None:
-    _login(client)
-
-    page = client.get("/unmatched").text
-
-    assert "In Lidarr" not in page
+    assert "releases downloaded" not in unmatched_page
+    assert 'class="bar"' not in unmatched_page
 
 
 def test_status_health_reaches_back_past_many_dry_runs(client: TestClient, data_dir: Path) -> None:
@@ -2863,7 +2863,7 @@ def test_a_superseded_plan_cannot_be_applied(client: TestClient, data_dir: Path,
     assert 'name="plan_token"' not in page
 
 
-# ---------------------------------------------------------------- "Not this one"
+# ---------------------------------------------------------------- "Never monitor"
 
 
 def test_not_this_one_refuses_the_release_through_the_settings_confirm(
@@ -2957,32 +2957,63 @@ def test_a_reviewable_plan_survives_twenty_jobs_after_it_and_still_applies(
 # ---------------------------------------------------------------- UI design pass
 
 
+def _nav(page: str) -> str:
+    return page[page.index("<nav") : page.index("</nav>")]
+
+
+def _nav_links(nav: str) -> list[tuple[str, str]]:
+    """Each nav link as (href, its visible text): tags and the count badge's number stripped."""
+    nav = re.sub(r'<span class="count".*?</span>', "", nav)
+    links = re.findall(r'<a href="([^"]+)"[^>]*>(.*?)</a>', nav, flags=re.S)
+    return [(href, re.sub(r"<[^>]+>", "", inner).strip()) for href, inner in links]
+
+
 def test_the_nav_says_what_each_page_is_for_and_marks_the_current_one(client: TestClient) -> None:
     _login(client)
 
     page = client.get("/plan").text
 
-    nav = page[page.index("<nav>") : page.index("</nav>")]
-    # The brand link now also carries the decorative icon.svg mark ahead of its text.
-    labels = re.findall(r'<a href="([^"]+)"[^>]*>(?:<img[^>]*>)?([^<]+)</a>', nav)
-    assert labels == [
+    nav = _nav(page)
+    assert _nav_links(nav) == [
         ("/", "likearr"),
         ("/", "Status"),
-        ("/plan", "Review changes"),
+        ("/plan", "Review"),
         ("/explain", "Look up"),
         ("/unmatched", "Not added"),
         ("/prune", "Clean up"),
         ("/jobs", "Jobs"),
         ("/settings", "Settings"),
     ]
-    assert '<a href="/plan" aria-current="page">Review changes</a>' in nav
+    assert '<a href="/plan" aria-current="page">Review ' in nav
 
 
-def test_a_running_job_stays_grouped_with_log_out_not_among_the_page_links(
+def test_the_nav_counts_the_changes_a_waiting_check_found(client: TestClient, data_dir: Path) -> None:
+    _login(client)
+    counts = {"monitored": 8, "unmonitored": 2, "added": 2}
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - 60, dry_run=True, counts=counts), None)
+
+    nav = _nav(client.get("/jobs").text)
+
+    assert '<a href="/plan">Review <span class="count" aria-label="12 waiting">12</span></a>' in nav
+
+
+def test_the_nav_shows_no_count_for_a_check_too_old_to_apply(client: TestClient, data_dir: Path) -> None:
+    _login(client)
+    eight_days = 8 * 24 * 3600
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - eight_days, dry_run=True, counts={"monitored": 8}), None)
+
+    nav = _nav(client.get("/jobs").text)
+
+    assert 'class="count"' not in nav
+
+
+def test_the_nav_is_one_row_with_the_running_job_beside_log_out(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A long job title must never push Log out onto its own row: the running indicator
-    renders compact, inside the right-hand group with Log out, with the full name in `title`."""
+    """The running indicator renders compact, in the nav's right-hand end with Log out, with the
+    full name in `title`."""
     monkeypatch.setenv("FAKE_RUN_SLEEP", "1")
     _login(client)
     started = client.post("/plan", data={}, follow_redirects=False)
@@ -2990,8 +3021,8 @@ def test_a_running_job_stays_grouped_with_log_out_not_among_the_page_links(
 
     page = client.get("/").text
 
-    nav = page[page.index("<nav>") : page.index("</nav>")]
-    right = nav[nav.index('class="nav-right"') :]
+    nav = _nav(page)
+    right = nav[nav.index('class="spacer"') :]
     assert f'href="/jobs/{job_id}"' in right
     assert 'title="Check for changes: running"' in right
     assert 'aria-label="Check for changes: running"' in right
@@ -3000,18 +3031,66 @@ def test_a_running_job_stays_grouped_with_log_out_not_among_the_page_links(
     _wait_for_job(client, job_id)
 
 
-def test_status_leads_with_a_health_banner_and_stat_cards(client: TestClient, data_dir: Path) -> None:
+def test_status_leads_with_a_headline_then_the_library_and_the_schedule(client: TestClient, data_dir: Path) -> None:
     _record_unmatched_run(data_dir)
+    _in_sync(data_dir)
     _login(client)
 
     page = client.get("/").text
 
     top = page[: page.index('<section id="history">')]
-    assert '<div class="banner tone-ok" role="status">' in top
-    assert "All good." in top
-    for label in ("Automatic runs", "Last change to Lidarr", "In Lidarr", "Couldn't be added"):
-        assert f'<span class="label">{label}</span>' in top
+    assert "<h1>In sync with Spotify</h1>" in top
+    assert "All good." not in page
+    assert 'class="banner' not in top and 'class="stats' not in top
+    assert top.index('id="glance"') < top.index('id="library"') < top.index('id="schedule"')
+    for label in ("Automatic runs", "Last change to Lidarr", "Couldn't be added"):
+        assert f"<dt>{label}</dt>" in top
     assert '<details class="panel" id="details">' in page  # the detailed tables, collapsed
+
+
+def test_the_library_is_one_number_a_three_part_bar_and_a_legend(client: TestClient, data_dir: Path) -> None:
+    from likearr.models import SourceSnapshot
+    from likearr.shell.last_run import last_run_facts, write_last_run
+    from tests.unit.fakes import lidarr_view
+    from tests.unit.test_diff import desired_state
+
+    facts = last_run_facts(
+        ran_at=NOW - timedelta(hours=1),
+        snapshot=SourceSnapshot(fetched_at=NOW, artists=(), albums=(), tracks=(), counts={}),
+        resolutions={},
+        artist_resolutions={},
+        desired=desired_state(),
+        view=lidarr_view(),
+        owned_keys=(),
+        collisions=[],
+    )
+    write_last_run(data_dir / "last-run.json", facts)
+    _login(client)
+
+    page = client.get("/").text
+
+    assert "Nothing you like is wanted in Lidarr yet." in page
+
+
+def test_the_runs_table_lists_only_runs_that_changed_something_until_asked_for_all(
+    client: TestClient, data_dir: Path
+) -> None:
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - 120, counts={"liked_tracks": 2500}), None)  # no changes
+    _login(client)
+
+    def history(url: str) -> str:
+        page = client.get(url).text
+        return page[page.index('id="history"') : page.index("</section>", page.index('id="history"'))]
+
+    default, everything = history("/"), history("/?runs=all")
+
+    assert default.count("<tr") - 1 == 2  # the header row is not a run
+    assert everything.count("<tr") - 1 == 3
+    assert "Show all 3 runs" in default and "1 made no changes" in default
+    assert "Show only runs that changed something" in everything
+    assert ">-</td>" in default and 'class="num z"' in default  # a zero is a faint dash
+    assert "dry run" not in default and 'class="pill' not in default
 
 
 def test_no_page_uses_an_inline_style_the_csp_would_refuse(
@@ -3228,7 +3307,7 @@ def test_a_look_up_card_shows_no_bare_mbids_outside_its_details(client: TestClie
 
     page = client.get("/explain", params={"query": "Jungle"}).text
     main = page[page.index("<main") : page.index("</main>")]
-    shown = re.sub(r"<details>.*?</details>", "", main, flags=re.S)
+    shown = re.sub(r"<details[^>]*>.*?</details>", "", main, flags=re.S)
     text = re.sub(r"<[^>]+>", " ", shown)  # attribute values (hrefs, hidden inputs) are not text
 
     assert "Details</summary>" in main
@@ -3339,7 +3418,7 @@ def test_a_live_check_card_has_no_not_this_one(client: TestClient) -> None:
     job_id = client.post("/explain", data={"query": "Jungle"}, follow_redirects=False).headers["location"][6:]
     final = _wait_for_job(client, job_id)
 
-    assert "Not this one" not in final
+    assert "Never monitor" not in final
 
 
 # ---------------------------------------------------------------- files on disk behind an unmonitor
@@ -3422,7 +3501,7 @@ def test_a_collision_card_offers_check_again_and_not_this_one_for_each_wanted_re
 def test_a_collision_card_offers_no_not_this_one_for_a_saved_album(
     client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The card lists only releases "Not this one" can stop."""
+    """The card lists only releases "Never monitor" can stop."""
     _collision_on_status(data_dir, monkeypatch)
     release = _record_saved_last_run(data_dir)
     _login(client)
@@ -3515,7 +3594,7 @@ def test_status_and_settings_say_to_re_authorize_for_collaborative_playlists_onl
     client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch, scope: str, noted: bool
 ) -> None:
     """A token from before likearr asked for playlist-read-collaborative keeps working,
-    so this is a note on Status and Settings, never a problem that turns the banner amber."""
+    so this is a note on Status and Settings, never a problem that flags Status as needing attention."""
     monkeypatch.setenv("LIKEARR_SPOTIFY_CLIENT_ID", "fake-client-id")
     token = data_dir / "spotify-token.json"
     token.write_text(json.dumps({**json.loads(token.read_text()), "scope": scope}))
@@ -3526,7 +3605,7 @@ def test_status_and_settings_say_to_re_authorize_for_collaborative_playlists_onl
 
     assert ("To also sync playlists you collaborate on, re-authorize" in status) is noted
     assert ("Re-authorize to also sync playlists you collaborate on" in settings) is noted
-    assert "All good." in status
+    assert "Needs attention" not in status
 
 
 def test_last_change_says_how_many_albums_already_monitored_are_now_managed(client: TestClient, data_dir: Path) -> None:
@@ -3553,11 +3632,12 @@ def test_a_fire_waiting_in_the_queue_is_not_paired_with_the_previous_job(
     monkeypatch.setattr(_web_of(client).runner, "scheduled_pending", lambda: True)
     _login(client)
 
-    card = _card(client.get("/").text, "automatic-runs")
+    page = client.get("/").text
+    card = _card(page, "automatic-runs")
 
-    assert "Last: waiting for the running job" in card
+    assert "Waiting for the running job" in card
     assert f"/jobs/{old_job}" not in card
-    assert "disabled" in _run_now_button(card)
+    assert "disabled" in _run_now_button(page)
 
 
 def test_a_fire_is_matched_to_its_job_at_whole_second_precision(client: TestClient, data_dir: Path) -> None:
@@ -3568,8 +3648,8 @@ def test_a_fire_is_matched_to_its_job_at_whole_second_precision(client: TestClie
 
     card = _card(client.get("/").text, "automatic-runs")
 
-    assert "Last: finished" in card
-    assert f'<a href="/jobs/{job_id}">details</a>' in card
+    assert "Finished" in card
+    assert f'<a href="/jobs/{job_id}">Details</a>' in card
 
 
 def test_a_fire_whose_job_is_gone_shows_only_its_time(client: TestClient, data_dir: Path) -> None:
@@ -3580,7 +3660,7 @@ def test_a_fire_whose_job_is_gone_shows_only_its_time(client: TestClient, data_d
 
     card = _card(client.get("/").text, "automatic-runs")
 
-    assert "Last: 30 min ago" in card
+    assert "30 min ago" in card
     assert f"/jobs/{old_job}" not in card and "tone-warn" not in card
 
 

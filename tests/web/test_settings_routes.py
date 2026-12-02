@@ -1923,7 +1923,7 @@ def test_the_nav_has_no_doctor_link_and_old_doctor_links_land_on_settings(client
     _login(client)
 
     page = client.get("/settings").text
-    nav = page[page.index("<nav>") : page.index("</nav>")]
+    nav = page[page.index("<nav") : page.index("</nav>")]
     response = client.get("/doctor", follow_redirects=False)
 
     assert "/doctor" not in nav

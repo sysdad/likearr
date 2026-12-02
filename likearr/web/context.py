@@ -27,7 +27,7 @@ from starlette.templating import Jinja2Templates
 
 from likearr import __version__, commit
 from likearr.adapters.spotify import can_read_collaborative, read_granted_scopes
-from likearr.adapters.state_sqlite import SqliteState
+from likearr.adapters.state_sqlite import SqliteState, peek_last_run
 from likearr.config import Config, ConfigError, load_config
 from likearr.playlist_names import NamesCache, names_path, read_names, write_names
 from likearr.shell.last_run import LastRun, read_last_run
@@ -37,7 +37,7 @@ from likearr.web.helpers import _names_of, _needs_reauth_ids_of, _not_owned_ids_
 from likearr.web.jobs import JOB_PHASE_APPLY, JobMeta, JobRefused, JobRunner, JobState
 from likearr.web.plans import EXPIRE_AFTER, plan_token_of_file
 from likearr.web.schedule import SCHEDULED_KIND
-from likearr.web.status import ago, change_summary, short_message
+from likearr.web.status import ago, change_summary, short_message, waiting_changes
 
 log = logging.getLogger("likearr.web.app")
 """Under the app's own name, so log lines read as they did before the split."""
@@ -363,6 +363,11 @@ class _Web:
         if not name.startswith("_"):
             base["job"] = self.runner.current()
             base["flash"] = request.session.pop("flash", None)
+            # The nav's Review badge: one read-only query of the newest run, on full pages only. A
+            # check older than `EXPIRE_AFTER` can no longer be applied, so it shows no badge.
+            newest = peek_last_run(config.state_db) if config is not None else None
+            fresh = newest is not None and self.now().timestamp() - newest.ts < EXPIRE_AFTER.total_seconds()
+            base["review_waiting"] = waiting_changes(newest) if fresh else 0
         if not (name.startswith("_") and request.headers.get("HX-Request") == "true"):
             response: Response = self.templates.TemplateResponse(
                 request, name, {**base, **context}, status_code=status_code

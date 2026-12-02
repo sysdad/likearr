@@ -709,7 +709,8 @@ def test_a_release_card_leads_with_what_you_did_and_says_the_rest_as_facts() -> 
         "Matched to": "Jungle (album, 1969) by Jungle (US psychedelic rock)",
         "In Lidarr": "Not added: Lidarr already has a different Jungle (London modern soul collective)",
         "Why it may be wrong": "This looks like a wrong match: Spotify's album is from 2014, the one likearr "
-        "matched from 1969. If it is, use Not this one to stop likearr choosing it, or check the match on MusicBrainz.",
+        "matched from 1969. If it is, use Never monitor to stop likearr choosing it, or check the match on "
+        "MusicBrainz.",
     }
     assert item.release == JUNGLE_1969.mbid
     assert item.lidarr_path == ""  # the artist is not in Lidarr: nothing to open
@@ -730,7 +731,7 @@ def test_a_followed_artist_card_says_what_likearr_wants_and_holds_its_albums_det
         "What likearr wants": "Studio albums and EPs (3), Lean profile",
     }
     assert item.lidarr_path == f"/artist/{LAWRENCE}"
-    assert item.release == ""  # an artist is not refused with "Not this one"
+    assert item.release == ""  # an artist is not refused with "Never monitor"
     # The albums folded into the artist's card keep their detail there.
     assert "artist: Lawrence" in item.detail and "release: Lawrence - Family Business" in item.detail
 
@@ -791,7 +792,7 @@ def test_the_json_report_carries_the_cards() -> None:
     assert data["left_out"] == 0
 
 
-# ---------------------------------------------------------------- "Not this one" only where it works
+# ---------------------------------------------------------------- "Never monitor" only where it works
 
 
 def _why(*kinds: ReasonKind) -> frozenset[Reason]:

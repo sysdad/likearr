@@ -167,7 +167,7 @@ FIELDS: tuple[Field, ...] = (
         "deny_releases",
         "list",
         "Refused releases",
-        "Releases likearr never picks, one MusicBrainz id per line. Not this one adds here; a saved album still wins.",
+        "Releases likearr never picks, one MusicBrainz id per line. Never monitor adds here; a saved album still wins.",
     ),
     Field(
         "guards",

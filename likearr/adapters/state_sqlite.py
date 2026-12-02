@@ -388,6 +388,26 @@ def _health_record_to_json(record: HealthRecord) -> str:
     return json.dumps(record.to_dict(), default=_json_default, sort_keys=True)
 
 
+def peek_last_run(path: Path) -> HealthRecord | None:
+    """The newest run's health record through a read-only connection, or ``None``.
+
+    Cheap enough for every page load: no schema work, never creates the file, waits at most a
+    moment on a writer. Any trouble reading (a missing file, a locked or unreadable database)
+    reads as "no run" rather than an error.
+    """
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.25)
+        try:
+            row = conn.execute("SELECT record_json FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        return _health_record_from_json(row[0]) if row is not None else None
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
+        return None
+
+
 def _health_record_from_json(raw: str) -> HealthRecord:
     d = json.loads(raw)
     return HealthRecord(

@@ -75,7 +75,7 @@ _MUSICBRAINZ = "https://musicbrainz.org"
 WRONG_MATCH_YEARS = 2
 """A matched release this many years or more from the album Spotify credits is flagged."""
 
-WRONG_MATCH_NOTE = "If it is, use Not this one to stop likearr choosing it, or check the match on MusicBrainz."
+WRONG_MATCH_NOTE = "If it is, use Never monitor to stop likearr choosing it, or check the match on MusicBrainz."
 
 _STEPS = {
     "track:album": "a liked song's album",
@@ -120,13 +120,13 @@ overrides the opt-outs, and a release kept by hand is never dropped, so neither 
 
 
 def deniable(reasons: Iterable[Reason]) -> bool:
-    """Whether "Not this one" would stop this release being wanted: every reason is a deniable one."""
+    """Whether "Never monitor" would stop this release being wanted: every reason is a deniable one."""
     kinds = {r.kind for r in reasons}
     return bool(kinds) and kinds <= DENIABLE_KINDS
 
 
 def deny_note(reasons: Iterable[Reason]) -> str:
-    """Where the choice lives instead, for a release "Not this one" cannot stop; ``""`` when it can
+    """Where the choice lives instead, for a release "Never monitor" cannot stop; ``""`` when it can
     (or when nothing wants it)."""
     kinds = {r.kind for r in reasons}
     if not kinds or kinds <= DENIABLE_KINDS:
@@ -217,7 +217,7 @@ class SummaryItem:
     lidarr_path: str = ""
     """``/artist/<mbid>`` or ``/album/<release group>`` when Lidarr holds it, to open it there."""
     release: str = ""
-    """The matched release group, for "Not this one"."""
+    """The matched release group, for "Never monitor"."""
 
 
 def more_note(left_out: int) -> str:

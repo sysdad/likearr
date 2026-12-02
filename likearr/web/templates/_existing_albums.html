@@ -12,7 +12,7 @@
     <summary>Show the {{ existing.claim | length }} album{{ "" if existing.claim | length == 1 else "s" }}</summary>
     <div class="table-wrap"><table class="plan-rows">
       <thead><tr><th>Album</th><th>Artist</th><th>Wanted because</th></tr></thead>
-      <tbody>{% for row in existing.claim %}<tr><td>{{ row.Album }}</td><td>{{ row.Artist }}</td><td>{{ row.why }}</td></tr>{% endfor %}</tbody>
+      <tbody>{% for row in existing.claim %}<tr><td data-label="Album">{{ row.Album }}</td><td data-label="Artist">{{ row.Artist }}</td><td data-label="Wanted because">{{ row.why }}</td></tr>{% endfor %}</tbody>
     </table></div>
   </details>
   {% endif %}
@@ -22,7 +22,7 @@
     <summary>Show the {{ existing.rest | length }} album{{ "" if existing.rest | length == 1 else "s" }}</summary>
     <div class="table-wrap"><table class="plan-rows">
       <thead><tr><th>Album</th><th>Artist</th></tr></thead>
-      <tbody>{% for row in existing.rest %}<tr><td>{{ row.Album }}</td><td>{{ row.Artist }}</td></tr>{% endfor %}</tbody>
+      <tbody>{% for row in existing.rest %}<tr><td data-label="Album">{{ row.Album }}</td><td data-label="Artist">{{ row.Artist }}</td></tr>{% endfor %}</tbody>
     </table></div>
   </details>
   <details class="panel advanced" id="unmonitor-rest">
@@ -34,8 +34,8 @@
     <div class="table-wrap"><table class="plan-rows">
       <thead><tr><th>Keep</th><th>Album</th><th>Artist</th></tr></thead>
       <tbody>{% for row in existing.rest %}<tr>
-        {% if row.held %}<td class="note" title="{{ row.held }}">Held</td>{% else %}<td><input type="checkbox" name="keep" value="{{ row.rg }}" form="existing" aria-label="Keep {{ row.Album }}"></td>{% endif %}
-        <td>{{ row.Album }}</td><td>{{ row.Artist }}{% if row.held %} <span class="note">({{ row.held }})</span>{% endif %}</td></tr>{% endfor %}</tbody>
+        {% if row.held %}<td class="note" data-label="Keep" title="{{ row.held }}">Held</td>{% else %}<td data-label="Keep"><input type="checkbox" name="keep" value="{{ row.rg }}" form="existing" aria-label="Keep {{ row.Album }}"></td>{% endif %}
+        <td data-label="Album">{{ row.Album }}</td><td data-label="Artist"><span>{{ row.Artist }}{% if row.held %} <span class="note">({{ row.held }})</span>{% endif %}</span></td></tr>{% endfor %}</tbody>
     </table></div>
   </details>
   {% endif %}

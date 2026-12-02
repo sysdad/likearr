@@ -91,6 +91,7 @@ from likearr.web.status import (
     CollisionCard,
     ago,
     build_status,
+    changed_something,
     coverage,
     coverage_trend,
     describe_run,
@@ -101,7 +102,9 @@ from likearr.web.status import (
     pending_changes,
     reauth_banner_note,
     reauth_view,
+    run_kind,
     stale_after,
+    waiting_changes,
 )
 
 __all__ = ["WebSettings", "create_app"]
@@ -396,6 +399,22 @@ def status(request: Request) -> Response:
     last_fire_reason = ""
     if last_fire_job is not None and last_fire_job.state is JobState.SKIPPED:
         last_fire_reason = web.runner.log_tail(last_fire_job.id, lines=1).strip()
+    pending = pending_changes(
+        view,
+        schedule_on=config.schedule.enabled,
+        first_applied=first_applied,
+        unmonitor_cap=config.guards.max_unmonitors_scheduled,
+    )
+    all_runs = request.query_params.get("runs") == "all"
+    runs = [
+        {
+            "run": run,
+            "kind": run_kind(run, waiting=pending is not None and run is pending.run),
+            "waiting": pending is not None and run is pending.run,
+        }
+        for run in view.history
+        if all_runs or changed_something(run)
+    ]
     return web.render(
         request,
         "status.html",
@@ -433,12 +452,11 @@ def status(request: Request) -> Response:
             "last_fire_failed": last_fire_job is not None and last_fire_job.state is JobState.FAILED,
             "last_fire_ago": ago(now, last_fire_at) if last_fire_at else "",
             "last_change": last_change(view),
-            "pending": pending_changes(
-                view,
-                schedule_on=config.schedule.enabled,
-                first_applied=first_applied,
-                unmonitor_cap=config.guards.max_unmonitors_scheduled,
-            ),
+            "pending": pending,
+            "pending_total": waiting_changes(view.last_any.record) if pending and view.last_any else 0,
+            "runs": runs,
+            "runs_hidden": len(view.history) - len(runs),
+            "all_runs": all_runs,
             "last_fire_reason": last_fire_reason,
             "ui_errors": config.ui.errors,
             "setup_needed": config.lidarr.setup_needed,
@@ -543,8 +561,8 @@ def _collision_actions(
     - ``accept``: the apply confirm of the newest check that is still reviewable and reports this
       collision, with `--accept-health` ticked. Empty when there is none: "Check again" makes one.
     - ``releases``: what the last run wanted of the skipped artist, ``(release group, title)``,
-      each with "Not this one" - the Look up deny flow, which checks the last run wanted it. Only a
-      release "Not this one" can stop (`deniable`): one a saved album wants is left out.
+      each with "Never monitor" - the Look up deny flow, which checks the last run wanted it. Only a
+      release "Never monitor" can stop (`deniable`): one a saved album wants is left out.
     """
     newest: tuple[JobMeta, Diff] | None = None
     for meta in web.runner.jobs():
@@ -600,6 +618,8 @@ def _unmatched_sections(rows: list[unmatched_view.Row], params: Mapping[str, str
         # Each section heading says its card's numbers, in its card's words.
         "cards": {c.group.code: c for c in cards},
         "card_list": cards,
+        "total": unmatched_view.total_items(cards),
+        "nothing": unmatched_view.nothing_sentence(cards),
     }
 
 
@@ -613,7 +633,6 @@ def unmatched(request: Request) -> Response:
             reason_options=unmatched_view.reason_options(rows),
             source_options=unmatched_view.source_options(rows),
             sorts=unmatched_view.SORTS,
-            coverage=coverage(context["last"]),
         )
     return web.render(request, "unmatched.html", context)
 
@@ -697,7 +716,7 @@ _LIDARR_PATH = re.compile(r"/(artist|album)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-
 
 LOOKUP_STATUS = {
     "downloaded": ("Downloaded", "ok"),
-    "waiting": ("Waiting for download", ""),
+    "waiting": ("Waiting for download", "warn"),
     "monitored": ("Monitored", "ok"),
     "not-monitored": ("Not monitored yet", ""),
     "not-in-lidarr": ("Not in Lidarr yet", ""),
@@ -718,7 +737,7 @@ def _lookup_view(data: Mapping[str, Any]) -> dict[str, Any]:
     """A Look up report as the page renders it, from the last run or a live check's output alike.
 
     Everything that lands in an href is checked here: links are https only, a Lidarr path is an
-    artist or album MBID path, and "Not this one" gets only an MBID. A card with no headline leads
+    artist or album MBID path, and "Never monitor" gets only an MBID. A card with no headline leads
     with its text.
     """
     cards: list[dict[str, Any]] = []
@@ -1107,7 +1126,7 @@ def explain_form(request: Request) -> Response:
 
 
 async def explain_deny(request: Request) -> Response:
-    """ "Not this one" on a Look up card: refuse a release the last run wanted, the same way the
+    """ "Never monitor" on a Look up card: refuse a release the last run wanted, the same way the
     plan review's button does (`_deny`)."""
     web = _web(request)
     form = await request.form(max_files=0, max_fields=4)
@@ -1132,7 +1151,7 @@ async def explain_deny(request: Request) -> Response:
     reasons = [reason for r in wanted for reason in r.reasons]
     if not deniable(reasons):
         # A saved album or a hand-kept release: refusing it would change nothing.
-        request.session["flash"] = f"Not this one can't stop that release: {deny_note(reasons)}"
+        request.session["flash"] = f"Never monitor can't stop that release: {deny_note(reasons)}"
         return RedirectResponse(back, status_code=303)
     return _deny(request, web, release)
 

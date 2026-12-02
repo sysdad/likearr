@@ -72,7 +72,7 @@ def test_the_review_opens_with_the_albums_already_monitored_before_the_first_app
     page = client.get(f"/plan/{job_id}").text
     section = page.split('id="existing-albums"', 1)[1].split("</section>", 1)[0]
 
-    assert page.index('id="existing-albums"') < page.index('class="plan-counts"')
+    assert page.index('id="existing-albums"') < page.index('class="jump"')
     assert "1 match what you like on Spotify." in section
     assert re.search(r'<input type="checkbox" name="claim" value="1" form="existing" checked>', section)
     assert "If you unlike one later, it's unmonitored." in section

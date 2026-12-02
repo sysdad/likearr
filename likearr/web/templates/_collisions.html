@@ -23,7 +23,7 @@
     {% if act.releases %}
     <p>What likearr wanted from {{ card.wanted_label }}. Refuse a wrong match:</p>
     <ul class="links">
-      {% for rg, title in act.releases %}<li>{{ title }} <form method="post" action="/explain/deny" class="inline"><input type="hidden" name="release" value="{{ rg }}"><input type="hidden" name="query" value="{{ card.name }}"><button type="submit" class="small" title="Never monitor this release: add it to [rules] deny_releases (you confirm first)">Not this one</button></form></li>{% endfor %}
+      {% for rg, title in act.releases %}<li>{{ title }} <form method="post" action="/explain/deny" class="inline"><input type="hidden" name="release" value="{{ rg }}"><input type="hidden" name="query" value="{{ card.name }}"><button type="submit" class="small" title="Never monitor this release: add it to [rules] deny_releases (you confirm first)">Never monitor</button></form></li>{% endfor %}
     </ul>
     {% endif %}
     <div class="card-actions">

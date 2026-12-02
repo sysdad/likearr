@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Review changes - likearr{% endblock %}
 {% block content %}
-<h1>Review changes</h1>
-<p class="subtitle">Nothing has changed yet.</p>
 {% if config_error %}
+<h1>Review changes</h1>
 <p class="error">config.toml does not load: {{ config_error }}</p>
 {% else %}
+{% set n = review.changes %}
+<h1>{% if not review.state.reviewable %}Review changes{% elif n %}Review {{ n }} change{{ "" if n == 1 else "s" }}{% else %}Nothing to change{% endif %}</h1>
+<p class="sub">Checked {{ review.meta.finished_at | when }}{% if review.accept_shrink %}, letting shrinks through{% endif %}.{% if review.state.reviewable %} Nothing in Lidarr changes until you apply{% if review.auto_applies %}, or the next scheduled run does{% endif %}.{% endif %}</p>
 {% include "_plan_body.html" %}
 {% endif %}
 {% endblock %}

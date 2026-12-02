@@ -1541,3 +1541,20 @@ def test_a_v8_file_gains_an_empty_coverage_history(tmp_path: Path) -> None:
         assert state.schema_version() == SCHEMA_VERSION == 9
         assert state.coverage_history() == []
         assert state.first_apply_at() is not None
+
+
+def test_peeking_at_the_last_run_reads_it_without_creating_or_changing_anything(tmp_path: Path) -> None:
+    from likearr.adapters.state_sqlite import peek_last_run
+
+    path = tmp_path / "state.sqlite"
+    assert peek_last_run(path) is None
+    assert not path.exists()
+
+    with SqliteState(path) as state:
+        assert peek_last_run(path) is None
+        record = _health_record(counts={"monitored": 3})
+        state.record_run(record, None)
+        assert peek_last_run(path) == record
+
+    path.write_bytes(b"not a database")
+    assert peek_last_run(path) is None

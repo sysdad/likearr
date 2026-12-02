@@ -75,7 +75,7 @@ def build_desired(
     Albums only, no EPs. Release groups where the followed artist is not the *primary* credit are
     skipped: a featured appearance on someone else's record is not part of a catalogue, and
     monitoring it would quietly add that other artist to Lidarr. A release group on `deny_releases`
-    (``[rules] deny_releases``, "Not this one") is left out of every followed catalogue:
+    (``[rules] deny_releases``, "Never monitor") is left out of every followed catalogue:
     it is the user's explicit "not this one", and unfollowing would be too blunt a way to drop one
     album. A saved album is never filtered: saving it on Spotify overrides the opt-outs.
 

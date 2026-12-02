@@ -21,6 +21,7 @@ from likearr.web.status import (
     reauth_view,
     short_message,
     source_counts,
+    waiting_changes,
 )
 from tests.web.app_support import NOW
 
@@ -994,3 +995,25 @@ def test_a_day_with_nothing_wanted_plots_at_zero() -> None:
     assert trend is not None
     assert trend.line == "0.0,100.0 100.0,25.0"
     assert (trend.first_pct, trend.last_pct) == (0, 75)
+
+
+# ---------------------------------------------------------------- the waiting check
+
+
+def test_a_waiting_check_counts_the_changes_it_found() -> None:
+    check = _record(dry_run=True, counts={"monitored": 8, "unmonitored": 2, "added": 2, "liked_tracks": 90})
+
+    assert waiting_changes(check) == 12
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        None,
+        _record(dry_run=False),  # an apply, not a check
+        _record(dry_run=True, counts={"monitored": 0}),
+        _record(dry_run=True, status=RunStatus.ERROR),
+    ],
+)
+def test_nothing_waits_unless_the_newest_run_is_a_check_with_changes(record: HealthRecord | None) -> None:
+    assert waiting_changes(record) == 0

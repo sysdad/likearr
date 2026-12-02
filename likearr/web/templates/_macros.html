@@ -7,10 +7,10 @@
 {%- endif %}</svg>
 {%- endmacro %}
 
-{% macro nav_link(request, href, label, prefixes) -%}
+{% macro nav_link(request, href, label, prefixes, count=0) -%}
 {%- set path = request.url.path -%}
 {%- set here = path == href or (prefixes and path.startswith(prefixes)) -%}
-<a href="{{ href }}"{% if here %} aria-current="page"{% endif %}>{{ label }}</a>
+<a href="{{ href }}"{% if here %} aria-current="page"{% endif %}>{{ label }}{% if count %} <span class="count" aria-label="{{ count }} waiting">{{ count }}</span>{% endif %}</a>
 {%- endmacro %}
 
 {% macro state_pill(m, label=none) -%}
