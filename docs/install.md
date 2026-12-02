@@ -107,7 +107,7 @@ the Spotify token, Lidarr, the root folder and profiles, and MusicBrainz, and ch
 
 ### Plan and apply
 
-In the browser: **Review changes -> Check for changes**, read the plan, then **Apply**.
+In the browser: **Review -> Check for changes**, read the plan, then **Apply**.
 
 From a terminal:
 
@@ -130,7 +130,7 @@ Scheduled runs start after this first reviewed apply. Until then each one change
 likearr never unmonitors a release it didn't monitor, so a plain run leaves the albums you already
 monitor in Lidarr alone.
 
-Before your first apply, **Review changes** opens with **Albums you already monitor**:
+Before your first apply, **Review** opens with **Albums you already monitor**:
 
 - **The ones that match what you like on Spotify.** Leave **Let likearr manage them** ticked and
   likearr owns them from the apply on: if you unlike one later, it's unmonitored.

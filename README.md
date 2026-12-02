@@ -19,9 +19,9 @@ scripting.
 
 ## Screenshots
 
-![Status page showing "All good", automatic runs, the last change to Lidarr, pending changes to review, download coverage in Lidarr and the recent runs](docs/images/status.png)
+![Status page opening on "12 changes are waiting for you" with a Review changes button, then the library downloaded in Lidarr, the schedule and the runs that changed something](docs/images/status.png)
 
-![Review changes page showing a plan: two artists to add, releases to monitor grouped by why they're wanted, and releases to unmonitor](docs/images/review-changes.png)
+![Review page showing a plan: a line of counts, releases to monitor grouped under their artist with new artists marked, and an Apply bar at the bottom](docs/images/review-changes.png)
 
 ![Look up page answering why "Abbey Road" is monitored, matched from a liked song to the album on Spotify and in Lidarr](docs/images/look-up.png)
 
@@ -100,7 +100,7 @@ browser:
    it sends you to. That page fails to load; that's expected.
 2. **Settings -> Preview Lidarr setup**, then **Apply**. This creates the metadata profiles and tag
    likearr needs. Pick the root folder and quality profile likearr adds artists with.
-3. **Review changes -> Check for changes**, read the plan, then **Apply** it.
+3. **Review -> Check for changes**, read the plan, then **Apply** it.
 
 Scheduled runs start after that first apply. The first check reads every song through MusicBrainz
 at one request a second, so it can take several hours for a few thousand songs. Later checks take
@@ -137,7 +137,7 @@ it will change before it does.
 | Page | What it's for |
 |---|---|
 | **Status** | Health in plain words, the last and next scheduled run with a "Run and apply now" button, and what the last applied run changed. |
-| **Review changes** | Check for changes, read the plan (what gets added, monitored, unmonitored and why), then apply exactly that plan. |
+| **Review** | Check for changes, read the plan (what gets added, monitored, unmonitored and why), then apply exactly that plan. |
 | **Look up** | Why a song, album or artist is monitored, waiting, left out or unmatched, from the last run. |
 | **Not added** | What couldn't be added, and why. |
 | **Settings** | Spotify connection, Lidarr setup, Doctor, rules, guards, sources, playlists and the schedule. Clean up's switch is under Advanced. |

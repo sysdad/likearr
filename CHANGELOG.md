@@ -13,8 +13,19 @@ descriptions, not here. Future releases go back to the fuller `Added` / `Changed
 
 ### Changed
 
+- **A quieter web UI.** Status opens with a sentence that says whether anything needs you ("12
+  changes are waiting for you", "In sync with Spotify", or the problem) and the one action beside
+  it, then the library as one number with a three-part bar, the schedule as a short list, and only
+  the runs that changed something. Review changes opens with one line of counts, groups releases
+  under their artist (a new artist's label carries its metadata profile), leads each "Not found"
+  row with a plain reason, and keeps Apply in a bar at the bottom. Look up is titled by its
+  question and shows each result as a panel with text links. Not added opens with its count and
+  has a headed section per reason. The navigation is one row that scrolls sideways on a phone,
+  and Review shows how many changes a check is waiting with.
+- **"Not this one" is now "Never monitor".** The button adds the release to `[rules]
+  deny_releases`, as before.
 - **Review changes reads on a phone.** Each plan row is a small card with its column names, so
-  release names and the "Not this one" button no longer squeeze into narrow columns.
+  release names and the "Never monitor" button no longer squeeze into narrow columns.
 
 ### Fixed
 
