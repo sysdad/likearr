@@ -1442,6 +1442,22 @@ def test_pending_changes_is_hidden_once_the_newest_run_applied(client: TestClien
     assert "waiting for you" not in page
 
 
+def test_pending_changes_is_hidden_once_the_check_is_too_old_to_apply(client: TestClient, data_dir: Path) -> None:
+    for path in data_dir.glob("state.sqlite*"):
+        path.unlink()
+    day = 24 * 3600
+    with SqliteState(data_dir / "state.sqlite") as state:
+        state.record_run(_record(ts=int(NOW.timestamp()) - 9 * day), None)
+        state.record_run(_record(ts=int(NOW.timestamp()) - 8 * day, dry_run=True, counts={"monitored": 4}), None)
+    _login(client)
+
+    page = client.get("/").text
+
+    assert 'id="pending"' not in page
+    assert "waiting for you" not in page
+    assert "4 changes also wait for you" not in page
+
+
 def test_pending_changes_says_a_guard_holds_unmonitors_back(client: TestClient, data_dir: Path) -> None:
     from likearr.models import Guard
     from tests.adapters.test_state_sqlite import _diff
@@ -3000,6 +3016,8 @@ def test_the_nav_counts_the_changes_a_waiting_check_found(client: TestClient, da
 
 def test_the_nav_shows_no_count_for_a_check_too_old_to_apply(client: TestClient, data_dir: Path) -> None:
     _login(client)
+    for path in data_dir.glob("state.sqlite*"):
+        path.unlink()
     eight_days = 8 * 24 * 3600
     with SqliteState(data_dir / "state.sqlite") as state:
         state.record_run(_record(ts=int(NOW.timestamp()) - eight_days, dry_run=True, counts={"monitored": 8}), None)

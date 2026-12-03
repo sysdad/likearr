@@ -79,6 +79,7 @@ from likearr.web.context import (
 from likearr.web.helpers import _first_applied, _read_plan, unwritable_message
 from likearr.web.jobs import JobMeta, JobRefused, JobState, last_json_object
 from likearr.web.plans import (
+    EXPIRE_AFTER,
     run_change_sections,
 )
 from likearr.web.routes import cleanup as cleanup_routes
@@ -404,6 +405,8 @@ def status(request: Request) -> Response:
         schedule_on=config.schedule.enabled,
         first_applied=first_applied,
         unmonitor_cap=config.guards.max_unmonitors_scheduled,
+        now=now,
+        expire_after=EXPIRE_AFTER,
     )
     all_runs = request.query_params.get("runs") == "all"
     runs = [
