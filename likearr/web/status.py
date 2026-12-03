@@ -352,12 +352,23 @@ class Pending:
     """Some of it will be held back: said in the warning style."""
 
 
-def pending_changes(view: StatusView, *, schedule_on: bool, first_applied: bool, unmonitor_cap: int) -> Pending | None:
+def pending_changes(
+    view: StatusView,
+    *,
+    schedule_on: bool,
+    first_applied: bool,
+    unmonitor_cap: int,
+    now: datetime | None = None,
+    expire_after: timedelta | None = None,
+) -> Pending | None:
     """The newest run when it is a check that found changes, else ``None``. The note reads only
     what the check recorded: its blocking guards, and its unmonitor count against the cap a
-    scheduled run applies (`max_unmonitors_scheduled`)."""
+    scheduled run applies (`max_unmonitors_scheduled`). With `now` and `expire_after`, a check
+    older than `expire_after` (one that can no longer be applied) is ``None`` too."""
     run = view.last_any
     if run is None or not run.record.dry_run or run.record.status not in APPLIED_STATUSES:
+        return None
+    if now is not None and expire_after is not None and now - run.when > expire_after:
         return None
     counts = run.record.counts
     monitored, unmonitored, added = counts.get("monitored", 0), counts.get("unmonitored", 0), counts.get("added", 0)
