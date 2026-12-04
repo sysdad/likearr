@@ -9,13 +9,17 @@ from typing import Any
 
 import httpx
 import pytest
+from joserfc.jwk import ECKey, OctKey, RSAKey
 
 from likearr.config import OidcSettings
 from likearr.web.oidc import (
     DISCOVERY_TTL_S,
     FAILURE_RETRY_S,
+    JWKS_REFETCH_COOLDOWN_S,
+    JWKS_TTL_S,
     OidcProvider,
     ProviderUnavailable,
+    build_key_set,
     discovery_url,
     parse_discovery,
 )
@@ -45,6 +49,15 @@ DISCOVERY: dict[str, Any] = {
 }
 
 
+RSA_KEY = RSAKey.generate_key(2048, parameters={"kid": "rsa-1"})
+RSA_KEY_2 = RSAKey.generate_key(2048, parameters={"kid": "rsa-2"})
+EC_KEY = ECKey.generate_key("P-256", parameters={"kid": "ec-1"})
+
+
+def public(key: RSAKey | ECKey, **extra: Any) -> dict[str, Any]:
+    return {**key.as_dict(private=False), **extra}
+
+
 class Clock:
     def __init__(self) -> None:
         self.t = 1000.0
@@ -58,7 +71,7 @@ class FakeProvider:
 
     def __init__(self) -> None:
         self.discovery: dict[str, Any] = copy.deepcopy(DISCOVERY)
-        self.jwks: dict[str, Any] = {"keys": []}
+        self.jwks: dict[str, Any] = {"keys": [public(RSA_KEY)]}
         self.token_status = 200
         self.token_body: Any = {}
         self.token_headers: dict[str, str] = {}
@@ -337,6 +350,7 @@ def test_start_warms_the_provider_up_in_the_background(tmp_path: Any, fake: Fake
         assert done.wait(5)
 
     assert fake.count(DISCOVERY_PATH) == 1
+    assert fake.count(JWKS_PATH) == 1
     assert provider.available() is True
 
 
@@ -368,3 +382,97 @@ def test_without_single_sign_on_there_is_no_provider(tmp_path: Any) -> None:
     path.write_text(CONFIG)
 
     assert _web(create_app(WebSettings(config_path=path, password=PASSWORD, auto_oidc_warm_up=True))).oidc is None
+
+
+# ---------------------------------------------------------------- JWKS
+
+
+def _kids(keys: Any) -> list[str | None]:
+    return [k.kid for k in keys]
+
+
+def test_the_key_set_keeps_signing_keys_only() -> None:
+    keys = build_key_set(
+        {
+            "keys": [
+                public(RSA_KEY),
+                public(EC_KEY, use="sig"),
+                public(RSA_KEY_2, use="enc"),
+                OctKey.generate_key(256, parameters={"kid": "oct-1"}).as_dict(private=True),
+                {"kty": "XYZ", "kid": "odd"},
+                {"kty": "RSA", "kid": "broken", "n": "x"},
+                "not a key",
+            ]
+        }
+    )
+
+    assert _kids(keys) == ["rsa-1", "ec-1"]
+
+
+def test_private_members_of_a_published_key_are_dropped() -> None:
+    (key,) = build_key_set({"keys": [RSA_KEY.as_dict(private=True)]})
+
+    assert key.is_private is False
+
+
+@pytest.mark.parametrize("document", [[], {"keys": "x"}, {}, None])
+def test_something_that_is_not_a_jwks_is_unavailable(document: object) -> None:
+    with pytest.raises(ProviderUnavailable) as caught:
+        build_key_set(document)
+    assert caught.value.check == "jwks"
+
+
+def test_keys_are_cached_for_ten_minutes(provider: OidcProvider, fake: FakeProvider, clock: Clock) -> None:
+    first = provider.keys()
+    clock.t += JWKS_TTL_S - 1
+    assert provider.keys() is first
+    assert fake.count(JWKS_PATH) == 1
+
+    clock.t += 1
+    provider.keys()
+    assert fake.count(JWKS_PATH) == 2
+
+
+def test_an_unknown_kid_refetches_once_with_a_cooldown(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    provider.keys()
+    clock.t += JWKS_REFETCH_COOLDOWN_S
+    fake.jwks = {"keys": [public(RSA_KEY_2)]}
+
+    assert _kids(provider.keys(unknown_kid=True)) == ["rsa-2"]
+    assert fake.count(JWKS_PATH) == 2
+
+    clock.t += JWKS_REFETCH_COOLDOWN_S - 1
+    provider.keys(unknown_kid=True)
+    assert fake.count(JWKS_PATH) == 2
+
+    clock.t += 1
+    provider.keys(unknown_kid=True)
+    assert fake.count(JWKS_PATH) == 3
+
+
+def test_a_failed_key_refetch_keeps_the_last_good_set(provider: OidcProvider, fake: FakeProvider, clock: Clock) -> None:
+    first = provider.keys()
+    fake.down = True
+    clock.t += JWKS_TTL_S
+
+    assert provider.keys() is first
+    clock.t += JWKS_REFETCH_COOLDOWN_S
+    assert provider.keys(unknown_kid=True) is first
+
+
+def test_keys_that_cannot_be_fetched_are_unavailable_and_not_asked_for_again_at_once(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    provider.metadata()
+    fake.jwks = {"keys": "nope"}
+
+    for _ in range(3):
+        with pytest.raises(ProviderUnavailable, match="signing keys"):
+            provider.keys()
+    assert fake.count(JWKS_PATH) == 1
+
+    clock.t += FAILURE_RETRY_S
+    fake.jwks = {"keys": [public(RSA_KEY)]}
+    assert _kids(provider.keys()) == ["rsa-1"]

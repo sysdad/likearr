@@ -1,6 +1,6 @@
 """Single sign-on: a small OpenID Connect relying party for `likearr start`.
 
-The provider's discovery document is fetched lazily and cached. Every call to the provider is a
+The provider's discovery document and signing keys are fetched lazily and cached. Every call to the provider is a
 blocking request on the issuer's own origin, through a client that follows no redirects and
 refuses any other origin, so callers run them in a worker thread (`anyio.to_thread`).
 
@@ -18,6 +18,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+from joserfc import jwk
+from joserfc.errors import JoseError
+from joserfc.jwk import Key
 
 from likearr.adapters.http import HttpError, build_client
 from likearr.config import OIDC_ISSUER_ENV, OidcSettings
@@ -25,12 +28,15 @@ from likearr.config import OIDC_ISSUER_ENV, OidcSettings
 __all__ = [
     "DISCOVERY_TTL_S",
     "FAILURE_RETRY_S",
+    "JWKS_REFETCH_COOLDOWN_S",
+    "JWKS_TTL_S",
     "SIGNING_ALGORITHMS",
     "TIMEOUT",
     "OidcError",
     "OidcProvider",
     "ProviderMetadata",
     "ProviderUnavailable",
+    "build_key_set",
     "discovery_url",
     "parse_discovery",
 ]
@@ -44,6 +50,15 @@ DISCOVERY_TTL_S = 3600.0
 
 FAILURE_RETRY_S = 60.0
 """After a failed fetch, how long likearr waits before asking the provider again."""
+
+JWKS_TTL_S = 600.0
+"""How long the provider's signing keys are used before they are fetched again."""
+
+JWKS_REFETCH_COOLDOWN_S = 30.0
+"""A token signed with a key likearr does not hold fetches the keys again, at most this often."""
+
+_KEY_TYPES = frozenset({"RSA", "EC", "OKP"})
+_PRIVATE_MEMBERS = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
 
 SIGNING_ALGORITHMS = ("RS256", "PS256", "ES256", "ES384", "EdDSA")
 """The ID token signature algorithms likearr accepts: asymmetric only, never ``none`` or ``HS*``."""
@@ -146,6 +161,27 @@ def parse_discovery(document: object, issuer: str) -> ProviderMetadata:
     )
 
 
+def build_key_set(document: object) -> tuple[Key, ...]:
+    """The signature keys in a JWKS: ``kty`` RSA, EC or OKP, with ``use`` absent or ``sig``, as
+    public keys. Anything else, a symmetric ``oct`` key above all, is dropped.
+
+    Raises:
+        ProviderUnavailable: `document` is not a JWKS.
+    """
+    entries = document.get("keys") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise ProviderUnavailable("jwks", "the provider's signing keys are not a JSON Web Key Set")
+    keys: list[Key] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("kty") not in _KEY_TYPES or entry.get("use", "sig") != "sig":
+            continue
+        try:
+            keys.append(jwk.import_key({k: v for k, v in entry.items() if k not in _PRIVATE_MEMBERS}))
+        except (JoseError, ValueError, TypeError):
+            continue
+    return tuple(keys)
+
+
 def _client(issuer: str, transport: httpx.BaseTransport | None, headers: dict[str, str] | None = None) -> httpx.Client:
     """No redirects, and no request off the issuer's origin."""
     return build_client(
@@ -153,7 +189,7 @@ def _client(issuer: str, transport: httpx.BaseTransport | None, headers: dict[st
     )
 
 
-def _get_json(url: str, *, issuer: str, transport: httpx.BaseTransport | None, what: str) -> object:
+def _get_json(url: str, *, issuer: str, transport: httpx.BaseTransport | None, check: str, what: str) -> object:
     """One GET on the issuer's origin.
 
     Raises:
@@ -163,17 +199,19 @@ def _get_json(url: str, *, issuer: str, transport: httpx.BaseTransport | None, w
         with _client(issuer, transport) as client:
             response = client.get(url)
     except (httpx.HTTPError, HttpError) as exc:
-        raise ProviderUnavailable(what, f"could not reach the provider for its {what} ({type(exc).__name__})") from None
+        raise ProviderUnavailable(
+            check, f"could not reach the provider for its {what} ({type(exc).__name__})"
+        ) from None
     if response.status_code != 200:
-        raise ProviderUnavailable(what, f"the provider answered HTTP {response.status_code} for its {what}")
+        raise ProviderUnavailable(check, f"the provider answered HTTP {response.status_code} for its {what}")
     try:
         return response.json()
     except ValueError:
-        raise ProviderUnavailable(what, f"the provider's {what} is not JSON") from None
+        raise ProviderUnavailable(check, f"the provider's {what} is not JSON") from None
 
 
 class OidcProvider:
-    """One configured provider: its discovery document, cached.
+    """One configured provider: its discovery document and signing keys, cached.
 
     Safe to share between threads. A refresh is single-flight: one thread fetches while the others
     wait for its answer. Its methods block, so callers run them in a worker thread.
@@ -194,6 +232,12 @@ class OidcProvider:
         self._fetched_at = 0.0
         self._retry_at = 0.0
         self._failure: ProviderUnavailable | None = None
+        self._keys_lock = threading.Lock()
+        self._keys: tuple[Key, ...] | None = None
+        self._keys_at = 0.0
+        self._keys_tried_at = float("-inf")
+        self._keys_retry_at = 0.0
+        self._keys_failure: ProviderUnavailable | None = None
 
     def available(self) -> bool | None:
         """From the cache only, never a fetch: ``True`` while a usable discovery document is held,
@@ -225,6 +269,7 @@ class OidcProvider:
                     discovery_url(self.settings.issuer),
                     issuer=self.settings.issuer,
                     transport=self._transport,
+                    check="discovery",
                     what="discovery document",
                 )
                 metadata = parse_discovery(document, self.settings.issuer)
@@ -238,8 +283,49 @@ class OidcProvider:
             self._metadata, self._fetched_at, self._failure = metadata, now, None
             return metadata
 
+    def keys(self, *, unknown_kid: bool = False) -> tuple[Key, ...]:
+        """The provider's signature keys (`build_key_set`), fetched when none are held or they are
+        `JWKS_TTL_S` old - or, with `unknown_kid`, when a token named a key not held, at most once
+        every `JWKS_REFETCH_COOLDOWN_S`.
+
+        A failed fetch keeps the keys held, and with none held is not retried for `FAILURE_RETRY_S`.
+
+        Raises:
+            ProviderUnavailable: no keys are held and none could be fetched.
+        """
+        with self._keys_lock:
+            now = self._clock()
+            if self._keys is not None:
+                if unknown_kid:
+                    if now - self._keys_tried_at < JWKS_REFETCH_COOLDOWN_S:
+                        return self._keys
+                elif now - self._keys_at < JWKS_TTL_S:
+                    return self._keys
+            elif now < self._keys_retry_at:
+                assert self._keys_failure is not None
+                raise ProviderUnavailable(self._keys_failure.check, str(self._keys_failure))
+            self._keys_tried_at = now
+            try:
+                document = _get_json(
+                    self.metadata().jwks_uri,
+                    issuer=self.settings.issuer,
+                    transport=self._transport,
+                    check="jwks",
+                    what="signing keys",
+                )
+                keys = build_key_set(document)
+            except ProviderUnavailable as exc:
+                self._keys_retry_at = now + FAILURE_RETRY_S
+                self._keys_failure = exc
+                log.warning("single sign-on is unavailable: %s", exc)
+                if self._keys is not None:
+                    return self._keys
+                raise
+            self._keys, self._keys_at, self._keys_failure = keys, now, None
+            return keys
+
     def warm_up(self) -> None:
         """Fetch what sign-in needs ahead of the first sign-in. A failure is logged, never raised:
         the scheduler and jobs run whatever the provider's state."""
         with contextlib.suppress(ProviderUnavailable):
-            self.metadata()
+            self.keys()
