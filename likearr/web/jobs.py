@@ -61,7 +61,7 @@ from typing import IO, Any
 from likearr.adapters.http import redact, redact_literals
 from likearr.adapters.lock import LockHeld, run_lock
 from likearr.adapters.spotify import TOKEN_REQUEST_WORST_CASE_S
-from likearr.config import UI_PASSWORD_ENV
+from likearr.config import OIDC_CLIENT_SECRET_ENV, UI_PASSWORD_ENV
 from likearr.fsio import write_atomic
 from likearr.models import EXIT_BUSY, PHASE_MARKER_APPLY
 
@@ -1024,8 +1024,11 @@ def _env_secrets() -> tuple[str, ...]:
 
 
 def _child_env() -> dict[str, str]:
+    """This process's environment without the UI password or the single sign-on client secret:
+    no child has any use for either. `start` already takes both out of its own environment."""
     env = dict(os.environ)
     env.pop(PASSWORD_ENV, None)
+    env.pop(OIDC_CLIENT_SECRET_ENV, None)
     return env
 
 
