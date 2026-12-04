@@ -11,6 +11,8 @@ descriptions, not here. Future releases go back to the fuller `Added` / `Changed
 
 ## [Unreleased]
 
+## [0.5.5]
+
 ### Changed
 
 - **A quieter web UI.** Status opens with a sentence that says whether anything needs you ("12
@@ -31,6 +33,8 @@ descriptions, not here. Future releases go back to the fuller `Added` / `Changed
 
 - **Review changes names what wasn't found.** A "Not found" row shows the song, album or artist
   and where it came from ("The Beatles - Yesterday", "a liked song") instead of its Spotify key.
+- **Status no longer counts a check that can't be applied.** A check older than a week (the point
+  Review stops offering it) no longer shows as changes waiting on Status or in the navigation.
 
 ## [0.5.4]
 
