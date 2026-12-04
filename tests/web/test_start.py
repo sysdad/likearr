@@ -197,6 +197,7 @@ def test_start_turns_the_scheduler_on(
 
     (settings,) = seen
     assert settings.scheduler is True
+    assert settings.auto_oidc_warm_up is True
     assert settings.workers == 1
     assert settings.reload is False
 

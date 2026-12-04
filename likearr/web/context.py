@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 from starlette.templating import Jinja2Templates
@@ -35,6 +36,7 @@ from likearr.web import prune, spotify_connect
 from likearr.web.auth import LoginLimiter, content_security_policy
 from likearr.web.helpers import _names_of, _needs_reauth_ids_of, _not_owned_ids_of, _parse_playlists, _playlist_jobs
 from likearr.web.jobs import JOB_PHASE_APPLY, JobMeta, JobRefused, JobRunner, JobState
+from likearr.web.oidc import OidcProvider
 from likearr.web.plans import EXPIRE_AFTER, plan_token_of_file
 from likearr.web.schedule import SCHEDULED_KIND
 from likearr.web.status import ago, change_summary, short_message, waiting_changes
@@ -90,6 +92,12 @@ class WebSettings:
     """Preview the Lidarr setup at start while a root folder or quality profile is not chosen yet
     (`routes.settings.preview_setup_if_needed`). `likearr start` turns it on; tests only where
     they test it, for the same reason as `auto_fetch_names`."""
+    auto_oidc_warm_up: bool = False
+    """Fetch the single sign-on provider's discovery document and keys in the background at start
+    (`oidc.OidcProvider.warm_up`). `likearr start` turns it on; tests only where they test it, so
+    no test reaches a provider it never asked for."""
+    oidc_transport: httpx.BaseTransport | None = None
+    """How the single sign-on provider is reached. Default: the network; tests pass a fake."""
     scheduler: bool = False
     """Start the in-service scheduler (`likearr.web.schedule.Scheduler`) in the lifespan. `likearr
     start` turns it on; tests only where they test it, so a background thread computing `next_fire`
@@ -164,6 +172,8 @@ class _Web:
         self.generation = secrets.token_hex(8)
         """The current session generation (see `auth.GENERATION_KEY`). In memory, so a restart
         also ends every session - as the fresh signing key already does."""
+        self.oidc = OidcProvider(settings.oidc, transport=settings.oidc_transport) if settings.oidc else None
+        """The single sign-on provider and its caches, or ``None`` when single sign-on is off."""
         self.oidc_redirect_uri: str | None = None
         """``<[ui] public_url>/oidc/callback`` when single sign-on is on, set once by `create_app`:
         the authorize and token requests send this same value even if the file changes meanwhile."""

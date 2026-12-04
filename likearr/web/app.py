@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import urllib.parse
 from collections.abc import AsyncIterator, Container, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -1257,6 +1258,9 @@ def create_app(settings: WebSettings) -> ASGIApp:
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         web.runner.recover()
+        if settings.auto_oidc_warm_up and web.oidc is not None:
+            # In the background: startup never waits on the provider, whatever its state.
+            threading.Thread(target=web.oidc.warm_up, name="oidc-warm-up", daemon=True).start()
         if settings.auto_fetch_names:
             await anyio.to_thread.run_sync(web.fetch_names_if_needed)
         if settings.auto_preview_setup:

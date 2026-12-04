@@ -39,6 +39,7 @@ def serve(
             auto_count_files=True,
             auto_preview_prune=True,
             auto_preview_setup=True,
+            auto_oidc_warm_up=True,
             scheduler=True,
         )
     )
