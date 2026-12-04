@@ -206,7 +206,7 @@ async def login(request: Request) -> Response:
         error = f"Too many attempts. Try again in {int(wait) + 1} seconds."
         return web.render(request, "login.html", {"error": error}, status_code=429)
     given = form.get("password")
-    if isinstance(given, str) and password_matches(given, web.settings.password):
+    if isinstance(given, str) and password_matches(given, web.settings.password or ""):
         web.limiter.succeeded(address)
         request.session.clear()
         request.session[SESSION_KEY] = True

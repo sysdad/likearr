@@ -97,7 +97,10 @@ def signed_in(session: Mapping[str, Any], generation: str) -> bool:
 
 
 def password_matches(given: str, expected: str) -> bool:
-    """Constant-time comparison, so response timing says nothing about how much was right."""
+    """Constant-time comparison, so response timing says nothing about how much was right. An empty
+    `expected` (password login off) never matches anything."""
+    if not expected:
+        return False
     return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 

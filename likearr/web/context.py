@@ -28,7 +28,7 @@ from starlette.templating import Jinja2Templates
 from likearr import __version__, commit
 from likearr.adapters.spotify import can_read_collaborative, read_granted_scopes
 from likearr.adapters.state_sqlite import SqliteState, peek_last_run
-from likearr.config import Config, ConfigError, load_config
+from likearr.config import Config, ConfigError, OidcSettings, load_config
 from likearr.playlist_names import NamesCache, names_path, read_names, write_names
 from likearr.shell.last_run import LastRun, read_last_run
 from likearr.web import prune, spotify_connect
@@ -65,7 +65,10 @@ SHUTDOWN_MARGIN_S = 2 * 60
 @dataclass(slots=True)
 class WebSettings:
     config_path: Path
-    password: str
+    password: str | None
+    """The login password, or ``None`` when password login is off."""
+    oidc: OidcSettings | None = None
+    """Single sign-on, or ``None`` when it is not configured."""
     cli: Sequence[str] | None = None
     """How a job starts likearr. Default: this interpreter, ``-m likearr.shell.cli -c <config>``."""
     session_secret: str | None = None
