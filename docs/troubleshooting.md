@@ -27,12 +27,47 @@ A "Nothing was saved" page names the folder it couldn't write; the fix is the sa
 
 `docker compose logs likearr` names the problem. The common ones:
 
-- **`LIKEARR_UI_PASSWORD`** is missing or shorter than 16 characters.
+- **`LIKEARR_UI_PASSWORD`** is missing or shorter than 16 characters. To sign in with single sign-on
+  only, set `LIKEARR_UI_PASSWORD_LOGIN=off` instead.
+- **Single sign-on settings.** The message names the `LIKEARR_OIDC_` variable to fix, or says
+  `[ui] public_url` is empty. With single sign-on set up, `public_url` must hold the address you
+  reach likearr at: add it to `config.toml` by hand.
 - **A setting in `config.toml`** is misspelt, quoted when it should be a number, or out of range.
   The message names the key and suggests the right one.
 - **`[lidarr] url`, `[ui] allowed_hosts` or `[musicbrainz] contact`** is in `config.toml`. Remove it
   and set the environment variable the message names.
 - **A mistake in `[ui]` or `LIKEARR_ALLOWED_HOSTS`.** The message names it.
+
+## Single sign-on
+
+The login page and `docker compose logs likearr` say why a sign-in failed.
+
+- **"single sign-on is unavailable"**: likearr can't reach the provider, or the provider's
+  discovery document doesn't fit. The log says which. likearr keeps running and tries again within
+  a minute; sessions already signed in keep working.
+- **The issuer doesn't match.** `LIKEARR_OIDC_ISSUER` must equal the provider's issuer exactly.
+  Check the trailing slash, and that you used the issuer, not the
+  `/.well-known/openid-configuration` address. In Authentik, keep the provider's issuer mode on
+  "Each provider has a different issuer".
+- **"signed with a shared secret"** (HS256): select a signing key in the provider.
+- **The provider shows a redirect URI error.** Its redirect URI must be exactly
+  `<[ui] public_url>/oidc/callback`, for example `https://likearr.example.com/oidc/callback`.
+- **"no groups claim"**: the ID token has no `groups` list. In Authentik, keep "Include claims in
+  id_token" on. Or set `LIKEARR_OIDC_ALLOWED_GROUPS=*` and gate with a group binding in the
+  provider.
+- **"not in a group allowed"**: add the user to one of `LIKEARR_OIDC_ALLOWED_GROUPS`.
+- **"expired or was started in another browser"**: a sign-in must finish within ten minutes, in the
+  browser that started it. Start again from the login page.
+- **"check this host's clock"**: the clocks on likearr's host and the provider's host differ by
+  more than a minute. Sync them (NTP).
+- **"The reverse proxy must pass the original Host header"**: configure the proxy to send the
+  `Host` the browser asked for, not likearr's own address.
+- **`[ui] public_url` was emptied**: likearr won't start until you add it back to `config.toml` by
+  hand.
+- **Locked out with password login off**: set `LIKEARR_UI_PASSWORD_LOGIN=on` and
+  `LIKEARR_UI_PASSWORD`, then restart likearr.
+- **Log out didn't sign you out of the provider**: it ends likearr's session only. Log out of the
+  provider too, on a shared computer especially.
 
 ## A run needs attention
 

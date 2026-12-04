@@ -19,8 +19,8 @@ Settings live in two places:
 
 - **Environment variables** hold the secrets and where likearr runs: `LIKEARR_LIDARR_URL`,
   `LIKEARR_LIDARR_API_KEY`, `LIKEARR_SPOTIFY_CLIENT_ID`, `LIKEARR_UI_PASSWORD`, and optionally
-  `LIKEARR_ALLOWED_HOSTS`, `LIKEARR_MUSICBRAINZ_CONTACT` and `LIKEARR_MQTT_USERNAME` /
-  `LIKEARR_MQTT_PASSWORD`. [`deploy/env.example`](../deploy/env.example) describes each one. Put
+  `LIKEARR_ALLOWED_HOSTS`, `LIKEARR_MUSICBRAINZ_CONTACT`, `LIKEARR_MQTT_USERNAME` /
+  `LIKEARR_MQTT_PASSWORD` and the [single sign-on](#single-sign-on-oidc) settings. [`deploy/env.example`](../deploy/env.example) describes each one. Put
   them in `.env` beside `compose.yaml` and run `chmod 600 .env`. Never commit it.
 - **`config.toml`** in the data folder holds everything Settings edits. likearr writes it on first
   start. [`deploy/config.example.toml`](../deploy/config.example.toml) is the reference for every
@@ -293,15 +293,18 @@ curl --globoff -H "Content-Type: application/json" \
 
 ## Reverse proxy and exposure
 
-Keep likearr on your LAN or a VPN. Don't port-forward it or put it behind a public tunnel: its
-login is one shared password.
+Keep likearr on your LAN or a VPN. Don't port-forward it or put it behind a public tunnel: one
+login controls everything it can do, whether that's the shared password or
+[single sign-on](#single-sign-on-oidc).
 
-A reverse proxy for https is optional. Point it at `http://<docker host>:8770`, then:
+A reverse proxy for https is optional, and needed for single sign-on. Point it at
+`http://<docker host>:8770`, then:
 
 - Add the proxy's host name to `LIKEARR_ALLOWED_HOSTS`.
 - Give likearr its own host name. The session cookie is shared by every service on the same name.
-- Make sure the proxy sends `X-Forwarded-Proto: https`. Caddy and Nginx Proxy Manager do. To check,
-  look for `secure` in the cookie:
+- Make sure the proxy passes the original `Host` header. Single sign-on needs it.
+- Make sure the proxy sends `X-Forwarded-Proto: https`. Caddy and Nginx Proxy Manager do. To check
+  with password login on, look for `secure` in the cookie:
 
   ```
   read -rs pw; printf %s "$pw" | curl -sk -D - -o /dev/null -X POST https://<proxy name>/login \
@@ -314,6 +317,72 @@ A reverse proxy for https is optional. Point it at `http://<docker host>:8770`, 
 
 Five failed logins in a minute pause logins from that address for a minute. Behind a proxy, that
 pauses everyone using the proxy.
+
+## Single sign-on (OIDC)
+
+likearr can sign you in through an OpenID Connect provider such as Authentik, instead of or as
+well as the password. It needs likearr behind an https reverse proxy (see
+[Reverse proxy and exposure](#reverse-proxy-and-exposure)). The examples use
+`https://likearr.example.com` for likearr and `https://auth.example.com` for the provider.
+
+### In Authentik
+
+1. **Applications -> Providers -> Create -> OAuth2/OpenID Provider.**
+   - Client type: **Confidential**.
+   - Redirect URIs: one **Strict** entry, `https://likearr.example.com/oidc/callback`.
+   - Signing key: select one (an RSA or EC certificate). Without one Authentik signs with the
+     client secret, which likearr refuses.
+   - Keep the defaults for issuer mode (each provider has its own issuer) and "Include claims in
+     id_token".
+2. **Applications -> Applications -> Create.** Name it, give it the slug `likearr`, and pick the
+   provider above.
+3. **Bind a group to the application** (its Policy / Group / User Bindings tab), so only that
+   group's members can sign in. Without a binding, every user in Authentik can.
+4. Copy the **Client ID**, **Client Secret** and **OpenID Configuration Issuer** from the
+   provider's page. The issuer looks like `https://auth.example.com/application/o/likearr/`, trailing
+   slash included.
+
+Other providers work if they offer the authorization code flow with PKCE (S256), sign ID tokens
+with an RSA, EC or Ed25519 key, and accept a client secret sent as HTTP Basic auth. To limit
+sign-in to groups, the ID token must carry a `groups` claim that is a list of names.
+
+### In likearr
+
+Set `[ui] public_url` in `config.toml` by hand to the address you reach likearr at, and add its
+host name to `LIKEARR_ALLOWED_HOSTS`:
+
+```toml
+[ui]
+public_url = "https://likearr.example.com"
+```
+
+Then add to `.env`:
+
+```
+LIKEARR_OIDC_ISSUER=https://auth.example.com/application/o/likearr/
+LIKEARR_OIDC_CLIENT_ID=<client id>
+LIKEARR_OIDC_CLIENT_SECRET=<client secret>
+LIKEARR_OIDC_ALLOWED_GROUPS=likearr-admins
+# LIKEARR_OIDC_PROVIDER_NAME=Authentik
+```
+
+- `LIKEARR_OIDC_ISSUER` is the issuer exactly as the provider shows it, not the discovery URL.
+- `LIKEARR_OIDC_ALLOWED_GROUPS` is a comma-separated list of groups allowed in, or `*` to let in
+  anyone the provider lets through. Gate in the provider too (step 3); this list is a second check.
+- `LIKEARR_OIDC_PROVIDER_NAME` labels the login page's link: "Sign in with Authentik".
+
+Restart likearr (`docker compose up -d`). The login page now shows the sign-in link.
+
+### Keeping or turning off the password
+
+By default the password keeps working beside single sign-on, as a way in if the provider is down.
+To use single sign-on only, set `LIKEARR_UI_PASSWORD_LOGIN=off` and remove `LIKEARR_UI_PASSWORD`
+(likearr refuses to start with both set). If you're ever locked out, set
+`LIKEARR_UI_PASSWORD_LOGIN=on` and a password, then restart.
+
+A single sign-on session lasts 12 hours; signing in again is quick while you're still signed in to
+the provider. Logging out of likearr ends its own session only, not the provider's: on a shared
+computer, log out of the provider too.
 
 ## Clean up setup
 

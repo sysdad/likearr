@@ -125,7 +125,8 @@ Needs write access: run `likearr auth --manual --promote-save` first.
 
 ### `start`
 
-Needs `LIKEARR_UI_PASSWORD` (16 or more characters).
+Needs `LIKEARR_UI_PASSWORD` (16 or more characters), unless `LIKEARR_UI_PASSWORD_LOGIN=off` and
+[single sign-on](install.md#single-sign-on-oidc) is set up.
 
 - `--host ADDRESS` - address to listen on (default `127.0.0.1`; the image uses `0.0.0.0`).
 - `--port PORT` - port to listen on (default `8770`).
