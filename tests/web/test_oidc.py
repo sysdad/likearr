@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import hashlib
+import hmac
+import json
 import logging
 import threading
+import urllib.parse
 from typing import Any
 
 import httpx
 import pytest
+from joserfc import jws, jwt
 from joserfc.jwk import ECKey, OctKey, RSAKey
 
 from likearr.config import OidcSettings
@@ -17,11 +23,16 @@ from likearr.web.oidc import (
     FAILURE_RETRY_S,
     JWKS_REFETCH_COOLDOWN_S,
     JWKS_TTL_S,
+    OidcError,
     OidcProvider,
     ProviderUnavailable,
+    UnknownKeyId,
+    authorize_url,
     build_key_set,
     discovery_url,
+    exchange,
     parse_discovery,
+    validate_id_token,
 )
 
 ISSUER = "https://auth.example.com/application/o/likearr/"
@@ -476,3 +487,419 @@ def test_keys_that_cannot_be_fetched_are_unavailable_and_not_asked_for_again_at_
     clock.t += FAILURE_RETRY_S
     fake.jwks = {"keys": [public(RSA_KEY)]}
     assert _kids(provider.keys()) == ["rsa-1"]
+
+
+# ---------------------------------------------------------------- ID token
+
+NOW = 1_800_000_000
+NONCE = "nonce-SENTINEL"
+METADATA = parse_discovery({**DISCOVERY, "id_token_signing_alg_values_supported": ["RS256", "ES256", "HS256"]}, ISSUER)
+DROP = object()
+
+
+def _claims(**changes: object) -> dict[str, Any]:
+    claims: dict[str, Any] = {
+        "iss": ISSUER,
+        "aud": CLIENT_ID,
+        "sub": "subject-1",
+        "exp": NOW + 300,
+        "iat": NOW,
+        "nonce": NONCE,
+        "preferred_username": "listener",
+        "groups": ["likearr-admins"],
+    }
+    for name, value in changes.items():
+        if value is DROP:
+            claims.pop(name, None)
+        else:
+            claims[name] = value
+    return claims
+
+
+def _sign(claims: dict[str, Any], key: RSAKey | ECKey = RSA_KEY, alg: str = "RS256", kid: object = None) -> str:
+    header: dict[str, Any] = {"alg": alg, "kid": key.kid if kid is None else kid}
+    if kid is DROP:
+        del header["kid"]
+    return jwt.encode(header, claims, key, algorithms=[alg])
+
+
+def _b64(data: bytes) -> bytes:
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+
+def _forge(header: dict[str, Any], claims: dict[str, Any], key: bytes | None) -> str:
+    """A token signed by hand: with HMAC-SHA256 under `key`, or with no signature at all."""
+    signing_input = _b64(json.dumps(header).encode()) + b"." + _b64(json.dumps(claims).encode())
+    signature = b"" if key is None else _b64(hmac.new(key, signing_input, hashlib.sha256).digest())
+    return (signing_input + b"." + signature).decode()
+
+
+def _validate(token: str, *, keys: Any = None, metadata: Any = METADATA, nonce: str = NONCE, now: int = NOW) -> Any:
+    keys = build_key_set({"keys": [public(RSA_KEY), public(EC_KEY)]}) if keys is None else keys
+    return validate_id_token(token, metadata=metadata, keys=keys, client_id=CLIENT_ID, nonce=nonce, now=now)
+
+
+def _refused(token: str, check: str, **kwargs: Any) -> str:
+    with pytest.raises(OidcError) as caught:
+        _validate(token, **kwargs)
+    assert caught.value.check == check, str(caught.value)
+    message = str(caught.value)
+    assert NONCE not in message
+    assert token not in message
+    assert "\n" not in message
+    return message
+
+
+@pytest.mark.parametrize(("key", "alg"), [(RSA_KEY, "RS256"), (EC_KEY, "ES256")])
+def test_a_good_token_is_accepted(key: RSAKey | ECKey, alg: str) -> None:
+    claims = _validate(_sign(_claims(), key, alg))
+
+    assert claims["sub"] == "subject-1"
+    assert claims["iss"] == ISSUER
+
+
+def test_an_audience_list_of_only_this_client_is_accepted() -> None:
+    assert _validate(_sign(_claims(aud=[CLIENT_ID])))["sub"] == "subject-1"
+
+
+def test_an_azp_of_this_client_is_accepted() -> None:
+    assert _validate(_sign(_claims(azp=CLIENT_ID)))["sub"] == "subject-1"
+
+
+@pytest.mark.parametrize(
+    "iss",
+    [
+        "https://auth.example.com/application/o/likearr",  # a trailing-slash difference
+        "https://auth.example.com/application/o/other/",
+        "https://auth.example.com/application/o/likearr//",
+    ],
+)
+def test_a_wrong_issuer_is_refused(iss: str) -> None:
+    assert "LIKEARR_OIDC_ISSUER" in _refused(_sign(_claims(iss=iss)), "iss")
+
+
+@pytest.mark.parametrize("aud", ["other-client", [CLIENT_ID, "other"], ["other"], [], [CLIENT_ID, 3]])
+def test_a_wrong_audience_is_refused(aud: object) -> None:
+    _refused(_sign(_claims(aud=aud)), "aud")
+
+
+def test_an_azp_mismatch_is_refused() -> None:
+    _refused(_sign(_claims(azp="other-client")), "azp")
+
+
+@pytest.mark.parametrize("claim", ["exp", "iat", "nonce", "sub", "iss", "aud"])
+def test_a_missing_claim_is_refused(claim: str) -> None:
+    assert claim in _refused(_sign(_claims(**{claim: DROP})), "claims")
+
+
+def test_an_expired_token_is_refused() -> None:
+    _refused(_sign(_claims(exp=NOW - 61)), "exp")
+
+
+def test_expiry_has_a_minute_of_leeway() -> None:
+    assert _validate(_sign(_claims(exp=NOW - 59)))["sub"] == "subject-1"
+
+
+def test_a_token_issued_in_the_future_beyond_the_leeway_names_the_clock() -> None:
+    assert "clock" in _refused(_sign(_claims(iat=NOW + 61)), "iat")
+    assert _validate(_sign(_claims(iat=NOW + 59)))["sub"] == "subject-1"
+
+
+def test_a_token_not_valid_yet_is_refused() -> None:
+    assert "clock" in _refused(_sign(_claims(nbf=NOW + 61)), "nbf")
+    assert _validate(_sign(_claims(nbf=NOW + 59)))["sub"] == "subject-1"
+
+
+@pytest.mark.parametrize("value", [True, "1800000000", float("nan")])
+def test_a_time_claim_that_is_not_a_number_is_refused(value: object) -> None:
+    with pytest.raises(OidcError):
+        _validate(_sign(_claims(exp=value)))
+
+
+def test_a_wrong_nonce_is_refused() -> None:
+    _refused(_sign(_claims(nonce="another-nonce")), "nonce")
+    _refused(_sign(_claims(nonce=["x"])), "nonce")
+
+
+def test_alg_none_is_refused() -> None:
+    token = _forge({"alg": "none", "kid": "rsa-1"}, _claims(), None)
+
+    assert "signing key" in _refused(token, "algorithm")
+
+
+def test_hs256_signed_with_the_client_secret_is_refused() -> None:
+    """What a provider with no signing key selected sends."""
+    token = _forge({"alg": "HS256"}, _claims(), CLIENT_SECRET.encode())
+
+    assert "select a signing key in your provider" in _refused(token, "algorithm")
+
+
+def test_rs256_to_hs256_key_confusion_is_refused() -> None:
+    """HMAC under the provider's public key, which an attacker can read from the JWKS."""
+    pem = RSA_KEY.as_pem(private=False)
+    token = _forge({"alg": "HS256", "kid": "rsa-1"}, _claims(), pem)
+
+    _refused(token, "algorithm")
+
+
+def test_an_oct_key_in_the_jwks_cannot_sign_a_token() -> None:
+    oct_key = OctKey.generate_key(256, parameters={"kid": "oct-1"})
+    keys = build_key_set({"keys": [public(RSA_KEY), oct_key.as_dict(private=True)]})
+    token = _forge({"alg": "HS256", "kid": "oct-1"}, _claims(), oct_key.raw_value)
+
+    _refused(token, "algorithm", keys=keys)
+
+
+def test_an_algorithm_the_provider_does_not_advertise_is_refused() -> None:
+    metadata = parse_discovery({**DISCOVERY, "id_token_signing_alg_values_supported": ["ES256"]}, ISSUER)
+
+    _refused(_sign(_claims()), "algorithm", metadata=metadata)
+
+
+def test_a_token_whose_key_type_does_not_fit_its_algorithm_is_refused() -> None:
+    token = _sign(_claims(), RSA_KEY, "RS256", kid="ec-1")
+
+    _refused(token, "signature")
+
+
+def test_a_bad_signature_is_refused() -> None:
+    token = _sign(_claims(), RSA_KEY_2, "RS256", kid="rsa-1")
+
+    _refused(token, "signature")
+
+
+def test_no_kid_with_one_key_is_accepted() -> None:
+    keys = build_key_set({"keys": [public(RSA_KEY)]})
+
+    assert _validate(_sign(_claims(), kid=DROP), keys=keys)["sub"] == "subject-1"
+
+
+def test_no_kid_with_two_keys_is_refused() -> None:
+    keys = build_key_set({"keys": [public(RSA_KEY), public(RSA_KEY_2)]})
+
+    _refused(_sign(_claims(), kid=DROP), "key", keys=keys)
+
+
+def test_no_usable_key_names_the_provider_setting() -> None:
+    assert "signing key" in _refused(_sign(_claims()), "key", keys=())
+
+
+def test_an_unknown_kid_is_its_own_error() -> None:
+    with pytest.raises(UnknownKeyId):
+        _validate(_sign(_claims(), RSA_KEY_2))
+
+
+def test_a_key_pinned_to_another_algorithm_is_refused() -> None:
+    keys = build_key_set({"keys": [public(RSA_KEY, alg="PS256")]})
+
+    _refused(_sign(_claims()), "key", keys=keys)
+
+
+@pytest.mark.parametrize("token", ["", "abc", "a.b.c", "a.b", "e30.e30.e30"])
+def test_a_malformed_token_is_refused(token: str) -> None:
+    with pytest.raises(OidcError):
+        _validate(token)
+
+
+def test_a_payload_that_is_not_an_object_is_refused() -> None:
+    token = jws.serialize_compact({"alg": "RS256", "kid": "rsa-1"}, b"[1, 2]", RSA_KEY, algorithms=["RS256"])
+
+    _refused(token, "id_token")
+
+
+# ---------------------------------------------------------------- the provider, end to end
+
+
+def test_the_provider_validates_against_its_fetched_keys(provider: OidcProvider) -> None:
+    claims = provider.validate_id_token(_sign(_claims()), nonce=NONCE, now=NOW)
+
+    assert claims["sub"] == "subject-1"
+
+
+def test_an_unknown_kid_then_rotation(provider: OidcProvider, fake: FakeProvider, clock: Clock) -> None:
+    provider.keys()
+    clock.t += JWKS_REFETCH_COOLDOWN_S
+    rotated = _sign(_claims(), RSA_KEY_2)
+
+    with pytest.raises(UnknownKeyId):
+        provider.validate_id_token(rotated, nonce=NONCE, now=NOW)
+    assert fake.count(JWKS_PATH) == 2
+
+    fake.jwks = {"keys": [public(RSA_KEY), public(RSA_KEY_2)]}
+    with pytest.raises(UnknownKeyId):  # inside the cooldown: no third fetch yet
+        provider.validate_id_token(rotated, nonce=NONCE, now=NOW)
+    assert fake.count(JWKS_PATH) == 2
+
+    clock.t += JWKS_REFETCH_COOLDOWN_S
+    assert provider.validate_id_token(rotated, nonce=NONCE, now=NOW)["sub"] == "subject-1"
+    assert fake.count(JWKS_PATH) == 3
+    assert provider.validate_id_token(_sign(_claims()), nonce=NONCE, now=NOW)["sub"] == "subject-1"
+    assert fake.count(JWKS_PATH) == 3
+
+
+def test_a_provider_that_is_down_cannot_validate(provider: OidcProvider, fake: FakeProvider) -> None:
+    fake.down = True
+
+    with pytest.raises(ProviderUnavailable):
+        provider.validate_id_token(_sign(_claims()), nonce=NONCE, now=NOW)
+
+
+# ---------------------------------------------------------------- authorize and exchange
+
+REDIRECT_URI = "https://likearr.example.org/oidc/callback"
+VERIFIER = "v" * 64
+
+
+def test_the_authorize_url_carries_every_parameter_and_s256() -> None:
+    url = authorize_url(
+        METADATA, client_id=CLIENT_ID, redirect_uri=REDIRECT_URI, state="state-1", nonce=NONCE, code_verifier=VERIFIER
+    )
+
+    parts = urllib.parse.urlsplit(url)
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == DISCOVERY["authorization_endpoint"]
+    query = urllib.parse.parse_qs(parts.query, strict_parsing=True)
+    expected_challenge = _b64(hashlib.sha256(VERIFIER.encode()).digest()).decode()
+    assert query == {
+        "response_type": ["code"],
+        "client_id": [CLIENT_ID],
+        "redirect_uri": [REDIRECT_URI],
+        "scope": ["openid profile"],
+        "state": ["state-1"],
+        "nonce": [NONCE],
+        "code_challenge": [expected_challenge],
+        "code_challenge_method": ["S256"],
+    }
+    assert VERIFIER not in url
+
+
+def test_the_authorize_url_keeps_a_query_the_endpoint_already_has() -> None:
+    metadata = parse_discovery(
+        {**DISCOVERY, "authorization_endpoint": "https://auth.example.com/authorize?tenant=a"}, ISSUER
+    )
+
+    url = authorize_url(
+        metadata, client_id=CLIENT_ID, redirect_uri=REDIRECT_URI, state="s", nonce="n", code_verifier=VERIFIER
+    )
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert query["tenant"] == ["a"]
+    assert query["response_type"] == ["code"]
+
+
+def _exchange(fake: FakeProvider, *, settings: OidcSettings = SETTINGS) -> str:
+    return exchange(
+        METADATA,
+        settings,
+        code="code-SENTINEL",
+        code_verifier=VERIFIER,
+        redirect_uri=REDIRECT_URI,
+        transport=fake.transport,
+    )
+
+
+def test_the_exchange_posts_the_code_with_basic_client_auth(fake: FakeProvider) -> None:
+    fake.token_body = {"access_token": "at", "token_type": "Bearer", "id_token": "the.id.token"}
+    settings = OidcSettings(issuer=ISSUER, client_id="client id:1", client_secret="s3cr:t/+=", allowed_groups=None)
+
+    assert _exchange(fake, settings=settings) == "the.id.token"
+
+    (request,) = fake.requests
+    assert request.method == "POST"
+    assert str(request.url) == DISCOVERY["token_endpoint"]
+    basic = base64.b64decode(request.headers["authorization"].removeprefix("Basic ")).decode()
+    assert basic == "client+id%3A1:s3cr%3At%2F%2B%3D"
+    assert urllib.parse.parse_qs(request.content.decode(), strict_parsing=True) == {
+        "grant_type": ["authorization_code"],
+        "code": ["code-SENTINEL"],
+        "redirect_uri": [REDIRECT_URI],
+        "code_verifier": [VERIFIER],
+    }
+
+
+def test_the_exchange_uses_short_timeouts(fake: FakeProvider) -> None:
+    fake.token_body = {"id_token": "the.id.token"}
+
+    _exchange(fake)
+
+    timeout = fake.requests[0].extensions["timeout"]
+    assert timeout["connect"] == 5.0
+    assert timeout["read"] == 10.0
+
+
+def test_a_redirect_from_the_token_endpoint_is_refused(fake: FakeProvider) -> None:
+    fake.token_status = 307
+    fake.token_headers = {"location": "https://auth.example.com/elsewhere"}
+
+    with pytest.raises(OidcError) as caught:
+        _exchange(fake)
+
+    assert caught.value.check == "token"
+    assert "redirect" in str(caught.value)
+    assert len(fake.requests) == 1
+
+
+def test_a_refused_code_names_the_providers_error_code(fake: FakeProvider) -> None:
+    fake.token_status = 400
+    fake.token_body = {"error": "invalid_grant", "error_description": "code-SENTINEL is bad"}
+
+    with pytest.raises(OidcError) as caught:
+        _exchange(fake)
+
+    assert "invalid_grant" in str(caught.value)
+    assert "code-SENTINEL" not in str(caught.value)
+
+
+@pytest.mark.parametrize("error", ["Invalid Grant", "<script>", 3])
+def test_an_odd_error_code_is_not_echoed(fake: FakeProvider, error: object) -> None:
+    fake.token_status = 400
+    fake.token_body = {"error": error}
+
+    with pytest.raises(OidcError) as caught:
+        _exchange(fake)
+
+    assert "HTTP 400" in str(caught.value)
+    assert str(error) not in str(caught.value)
+
+
+@pytest.mark.parametrize("body", [{}, {"id_token": ""}, {"id_token": 3}, [], "x"])
+def test_a_token_response_without_an_id_token_is_refused(fake: FakeProvider, body: object) -> None:
+    fake.token_body = body
+
+    with pytest.raises(OidcError, match="ID token"):
+        _exchange(fake)
+
+
+def test_an_unreachable_token_endpoint_is_refused(fake: FakeProvider) -> None:
+    fake.down = True
+
+    with pytest.raises(OidcError, match="could not reach"):
+        _exchange(fake)
+
+
+def test_nothing_secret_is_logged_or_raised(fake: FakeProvider, caplog: pytest.LogCaptureFixture) -> None:
+    """The code, verifier, secret and tokens never reach a log line or an error message."""
+    fake.token_body = {"id_token": "id-token-SENTINEL", "access_token": "access-SENTINEL"}
+    secrets = ("code-SENTINEL", VERIFIER, CLIENT_SECRET, "id-token-SENTINEL", "access-SENTINEL", NONCE)
+    messages: list[str] = []
+    with caplog.at_level(logging.DEBUG):
+        _exchange(fake)
+        for status in (400, 500):
+            fake.token_status = status
+            with pytest.raises(OidcError) as caught:
+                _exchange(fake)
+            messages.append(str(caught.value))
+        for token in (_sign(_claims(nonce="x")), _sign(_claims(exp=NOW - 999)), "id-token-SENTINEL"):
+            with pytest.raises(OidcError) as caught:
+                _validate(token)
+            messages.append(str(caught.value))
+
+    for secret in secrets:
+        assert secret not in caplog.text
+        assert not any(secret in m for m in messages)
+
+
+def test_the_provider_exchanges_through_its_transport(provider: OidcProvider, fake: FakeProvider) -> None:
+    fake.token_body = {"id_token": "the.id.token"}
+
+    assert provider.exchange(code="c", code_verifier=VERIFIER, redirect_uri=REDIRECT_URI) == "the.id.token"
+    assert fake.count(TOKEN_PATH) == 1

@@ -1,8 +1,9 @@
 """Single sign-on: a small OpenID Connect relying party for `likearr start`.
 
-The provider's discovery document and signing keys are fetched lazily and cached. Every call to the provider is a
-blocking request on the issuer's own origin, through a client that follows no redirects and
-refuses any other origin, so callers run them in a worker thread (`anyio.to_thread`).
+The provider's discovery document and signing keys are fetched lazily and cached. Every call to
+the provider is a blocking request on the issuer's own origin, through a client that follows no
+redirects and refuses any other origin, so callers run them in a worker thread
+(`anyio.to_thread`).
 
 Nothing here logs or renders an authorization code, a PKCE verifier, a token or the client
 secret. Errors carry the name of the check that failed and a message that is safe to show.
@@ -10,17 +11,26 @@ secret. Errors carry the name of the check that failed and a message that is saf
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
+import hmac
+import json
 import logging
+import re
 import threading
 import time
-from collections.abc import Callable
+import urllib.parse
+import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
-from joserfc import jwk
-from joserfc.errors import JoseError
+from joserfc import jwk, jws
+from joserfc.errors import ClaimError, ExpiredTokenError, JoseError, MissingClaimError, SecurityWarning
 from joserfc.jwk import Key
+from joserfc.jwt import ClaimsOption, JWTClaimsRegistry
 
 from likearr.adapters.http import HttpError, build_client
 from likearr.config import OIDC_ISSUER_ENV, OidcSettings
@@ -30,15 +40,21 @@ __all__ = [
     "FAILURE_RETRY_S",
     "JWKS_REFETCH_COOLDOWN_S",
     "JWKS_TTL_S",
+    "LEEWAY_S",
     "SIGNING_ALGORITHMS",
     "TIMEOUT",
     "OidcError",
     "OidcProvider",
     "ProviderMetadata",
     "ProviderUnavailable",
+    "UnknownKeyId",
+    "authorize_url",
     "build_key_set",
+    "code_challenge",
     "discovery_url",
+    "exchange",
     "parse_discovery",
+    "validate_id_token",
 ]
 
 log = logging.getLogger(__name__)
@@ -56,6 +72,11 @@ JWKS_TTL_S = 600.0
 
 JWKS_REFETCH_COOLDOWN_S = 30.0
 """A token signed with a key likearr does not hold fetches the keys again, at most this often."""
+
+LEEWAY_S = 60
+"""Clock skew allowed on ``exp``, ``iat`` and ``nbf``."""
+
+SCOPE = "openid profile"
 
 _KEY_TYPES = frozenset({"RSA", "EC", "OKP"})
 _PRIVATE_MEMBERS = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
@@ -75,6 +96,15 @@ class OidcError(Exception):
 
 class ProviderUnavailable(OidcError):
     """The provider could not be reached, or what it published cannot be used."""
+
+
+class UnknownKeyId(OidcError):
+    """The ID token names a key that is not among the keys held: they may have been rotated."""
+
+
+# The RFC 9864 name for EdDSA over Ed25519 is "Ed25519", but providers still advertise "EdDSA";
+# joserfc warns on every verification with it.
+warnings.filterwarnings("ignore", message="EdDSA is deprecated", category=SecurityWarning)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +210,199 @@ def build_key_set(document: object) -> tuple[Key, ...]:
         except (JoseError, ValueError, TypeError):
             continue
     return tuple(keys)
+
+
+def code_challenge(code_verifier: str) -> str:
+    """The PKCE ``S256`` challenge for `code_verifier` (RFC 7636, section 4.2)."""
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def authorize_url(
+    metadata: ProviderMetadata, *, client_id: str, redirect_uri: str, state: str, nonce: str, code_verifier: str
+) -> str:
+    """Where to send the browser to sign in: the authorization code flow with PKCE ``S256``, the
+    method always named (some providers assume ``plain`` without it), and the default
+    ``response_mode``. A query the endpoint already has is kept."""
+    params = urllib.parse.urlencode(
+        {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": SCOPE,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": code_challenge(code_verifier),
+            "code_challenge_method": "S256",
+        }
+    )
+    endpoint = metadata.authorization_endpoint
+    return f"{endpoint}{'&' if urllib.parse.urlsplit(endpoint).query else '?'}{params}"
+
+
+_ERROR_CODE = re.compile(r"[a-z_]+")
+
+
+def exchange(
+    metadata: ProviderMetadata,
+    settings: OidcSettings,
+    *,
+    code: str,
+    code_verifier: str,
+    redirect_uri: str,
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    """Trade an authorization code for an ID token at the token endpoint, authenticating with
+    ``client_secret_basic``. Returns the ID token, not yet validated (`validate_id_token`).
+
+    Raises:
+        OidcError: ``token``: unreachable, a redirect, a refusal, or no ID token in the answer.
+    """
+    pair = f"{urllib.parse.quote_plus(settings.client_id)}:{urllib.parse.quote_plus(settings.client_secret)}"
+    basic = base64.b64encode(pair.encode("utf-8")).decode("ascii")
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "code_verifier": code_verifier,
+    }
+    try:
+        with _client(metadata.issuer, transport, {"Authorization": f"Basic {basic}"}) as client:
+            response = client.post(metadata.token_endpoint, data=form)
+    except (httpx.HTTPError, HttpError) as exc:
+        raise OidcError("token", f"could not reach the provider's token endpoint ({type(exc).__name__})") from None
+    if response.is_redirect:
+        raise OidcError("token", "the provider's token endpoint answered with a redirect, which likearr never follows")
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if response.status_code != 200:
+        error = body.get("error") if isinstance(body, dict) else None
+        named = f" ({error})" if isinstance(error, str) and _ERROR_CODE.fullmatch(error) else ""
+        raise OidcError("token", f"the provider refused the sign-in code: HTTP {response.status_code}{named}")
+    id_token = body.get("id_token") if isinstance(body, dict) else None
+    if not isinstance(id_token, str) or not id_token:
+        raise OidcError("token", "the provider's token response has no ID token")
+    return id_token
+
+
+_NO_SIGNING_KEY = "select a signing key in your provider (RSA or EC)"
+
+
+def _pick_key(keys: Sequence[Key], kid: object, alg: str) -> Key:
+    if not keys:
+        raise OidcError("key", f"the provider publishes no signing key likearr can use: {_NO_SIGNING_KEY}")
+    if kid is None:
+        if len(keys) != 1:
+            raise OidcError("key", "the ID token names no key, and the provider publishes more than one")
+        key = keys[0]
+    else:
+        matching = [k for k in keys if k.kid == kid]
+        if not matching:
+            raise UnknownKeyId("key", "the ID token is signed with a key the provider does not publish")
+        if len(matching) != 1:
+            raise OidcError("key", "the provider publishes more than one key with the ID token's key id")
+        key = matching[0]
+    if key.alg is not None and key.alg != alg:
+        raise OidcError("key", "the ID token's algorithm is not the one its key is published for")
+    return key
+
+
+def validate_id_token(
+    id_token: str,
+    *,
+    metadata: ProviderMetadata,
+    keys: Sequence[Key],
+    client_id: str,
+    nonce: str,
+    now: int,
+) -> dict[str, Any]:
+    """The ID token's claims, once its signature and claims are checked.
+
+    The signature: only `metadata.signing_algorithms`, never ``none`` or ``HS*``, with the key its
+    ``kid`` names (a token without one only when exactly one key is held). The claims: ``iss``,
+    ``aud``, ``exp``, ``iat``, ``sub`` and ``nonce`` are required; ``iss`` equals the issuer
+    exactly; ``aud`` is `client_id` or a list holding only it; ``azp``, if present, is `client_id`;
+    ``exp``, ``iat`` and ``nbf`` hold at `now` with `LEEWAY_S` of skew; ``nonce`` equals `nonce`.
+
+    Raises:
+        UnknownKeyId: the token names a key not in `keys`.
+        OidcError: any other check failed; `check` names it.
+    """
+    try:
+        token = jws.extract_compact(id_token.encode("ascii"))
+        header = token.headers()
+    except (JoseError, ValueError, TypeError, UnicodeError):
+        raise OidcError("id_token", "the provider's ID token is malformed") from None
+    alg = header.get("alg")
+    if not isinstance(alg, str) or alg not in metadata.signing_algorithms:
+        if alg == "none" or (isinstance(alg, str) and alg.upper().startswith("HS")):
+            raise OidcError(
+                "algorithm", f"the ID token is signed with a shared secret or not at all: {_NO_SIGNING_KEY}"
+            )
+        raise OidcError("algorithm", "the ID token is signed with an algorithm likearr does not accept")
+    key = _pick_key(keys, header.get("kid"), alg)
+    try:
+        verified = jws.validate_compact(token, key, algorithms=[alg])
+    except JoseError:
+        verified = False
+    if not verified:
+        raise OidcError("signature", "the ID token's signature does not verify")
+    try:
+        claims = json.loads(token.payload)
+    except (ValueError, TypeError):
+        claims = None
+    if not isinstance(claims, dict):
+        raise OidcError("id_token", "the provider's ID token is malformed")
+    _check_claims(claims, issuer=metadata.issuer, client_id=client_id, nonce=nonce, now=now)
+    return claims
+
+
+def _check_claims(claims: dict[str, Any], *, issuer: str, client_id: str, nonce: str, now: int) -> None:
+    required: ClaimsOption = {"essential": True}
+    registry = JWTClaimsRegistry(
+        now=now,
+        leeway=LEEWAY_S,
+        iss=required,
+        aud=required,
+        exp=required,
+        iat=required,
+        sub=required,
+        nonce=required,
+    )
+    try:
+        registry.validate(claims)
+    except MissingClaimError as exc:
+        raise OidcError("claims", f"the ID token is missing {exc.claim.replace(',', ', ')}") from None
+    except ExpiredTokenError:
+        raise OidcError("exp", "the ID token has expired: check this host's clock if this keeps happening") from None
+    except ClaimError as exc:
+        claim = exc.claim
+        if claim == "iat" and _is_time(claims.get("iat")) and claims["iat"] > now + LEEWAY_S:
+            raise OidcError("iat", "the ID token was issued in the future: check this host's clock") from None
+        if claim == "nbf" and _is_time(claims.get("nbf")) and claims["nbf"] > now + LEEWAY_S:
+            raise OidcError("nbf", "the ID token is not valid yet: check this host's clock") from None
+        if claim in _CLAIM_NAMES:
+            raise OidcError(claim, f"the ID token's {claim} claim is invalid") from None
+        raise OidcError("claims", "the ID token has an invalid claim") from None
+    if claims["iss"] != issuer:
+        raise OidcError("iss", f"the ID token's issuer is not {OIDC_ISSUER_ENV} exactly")
+    aud = claims["aud"]
+    if not (aud == client_id or (isinstance(aud, list) and aud and all(a == client_id for a in aud))):
+        raise OidcError("aud", "the ID token is for another client")
+    if "azp" in claims and claims["azp"] != client_id:
+        raise OidcError("azp", "the ID token was issued to another client")
+    given = claims["nonce"]
+    if not isinstance(given, str) or not hmac.compare_digest(given.encode("utf-8"), nonce.encode("utf-8")):
+        raise OidcError("nonce", "the ID token does not belong to this sign-in (its nonce differs)")
+
+
+_CLAIM_NAMES = frozenset({"iss", "aud", "exp", "iat", "nbf", "sub", "nonce", "jti", "azp"})
+
+
+def _is_time(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _client(issuer: str, transport: httpx.BaseTransport | None, headers: dict[str, str] | None = None) -> httpx.Client:
@@ -323,6 +546,42 @@ class OidcProvider:
                 raise
             self._keys, self._keys_at, self._keys_failure = keys, now, None
             return keys
+
+    def validate_id_token(self, id_token: str, *, nonce: str, now: int) -> dict[str, Any]:
+        """`validate_id_token` against this provider's keys. A token naming a key not held fetches
+        the keys again (see `keys`) and is checked once more.
+
+        Raises:
+            ProviderUnavailable: the discovery document or keys could not be had.
+            UnknownKeyId: the key it names is still not published.
+            OidcError: another check failed.
+        """
+        metadata = self.metadata()
+        keys = self.keys()
+
+        def check(held: Sequence[Key]) -> dict[str, Any]:
+            return validate_id_token(
+                id_token, metadata=metadata, keys=held, client_id=self.settings.client_id, nonce=nonce, now=now
+            )
+
+        try:
+            return check(keys)
+        except UnknownKeyId:
+            refreshed = self.keys(unknown_kid=True)
+            if refreshed is keys:
+                raise
+            return check(refreshed)
+
+    def exchange(self, *, code: str, code_verifier: str, redirect_uri: str) -> str:
+        """`exchange` at this provider's token endpoint."""
+        return exchange(
+            self.metadata(),
+            self.settings,
+            code=code,
+            code_verifier=code_verifier,
+            redirect_uri=redirect_uri,
+            transport=self._transport,
+        )
 
     def warm_up(self) -> None:
         """Fetch what sign-in needs ahead of the first sign-in. A failure is logged, never raised:
