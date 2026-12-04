@@ -649,9 +649,20 @@ _SECRET_ENV: dict[tuple[str, str], str] = {
     ("health.mqtt", "username"): "LIKEARR_MQTT_USERNAME",
     ("health.mqtt", "password"): "LIKEARR_MQTT_PASSWORD",
     ("ui", "password"): "LIKEARR_UI_PASSWORD",
+    ("ui", "oidc_client_secret"): OIDC_CLIENT_SECRET_ENV,
 }
 """Secrets someone might write into the file. They are never read from it, so they are unknown keys
 like any other; the message names the env var instead of guessing at a spelling."""
+
+_SIGN_IN_ENV: dict[tuple[str, str], str] = {
+    ("ui", "oidc_issuer"): OIDC_ISSUER_ENV,
+    ("ui", "oidc_client_id"): OIDC_CLIENT_ID_ENV,
+    ("ui", "oidc_allowed_groups"): OIDC_ALLOWED_GROUPS_ENV,
+    ("ui", "oidc_provider_name"): OIDC_PROVIDER_NAME_ENV,
+    ("ui", "password_login"): UI_PASSWORD_LOGIN_ENV,
+}
+"""Sign-in settings someone might write into `[ui]`. Like the secrets, they are read only from the
+environment, so no setting saved in the file can change how people sign in."""
 
 REMOVED_KEYS: dict[tuple[str, str], str] = {
     ("lidarr", "url"): LIDARR_URL_ENV,
@@ -682,9 +693,15 @@ def _unknown_keys(table: dict[str, Any], name: str) -> list[str]:
         if key in known:
             continue
         env = _SECRET_ENV.get((name, key))
-        hint = (
-            f" (secrets are read only from the environment: set {env})" if env else _did_you_mean(key, known, _QUOTED)
-        )
+        sign_in_env = _SIGN_IN_ENV.get((name, key))
+        if env:
+            hint = f" (secrets are read only from the environment: set {env})"
+        elif sign_in_env:
+            hint = f" (sign-in settings are read only from the environment: set {sign_in_env})"
+        elif name == "ui" and key.startswith("oidc_"):
+            hint = " (sign-in settings are read only from the environment: see the LIKEARR_OIDC_ variables)"
+        else:
+            hint = _did_you_mean(key, known, _QUOTED)
         out.append(f"[{name}] unknown key {key!r}{hint}")
     return out
 

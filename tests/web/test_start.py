@@ -276,6 +276,27 @@ def test_start_refuses_a_ui_block_with_a_problem(
     assert "[ui] cli_command" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("key", "env"), [("oidc_issuer", "LIKEARR_OIDC_ISSUER"), ("password_login", "LIKEARR_UI_PASSWORD_LOGIN")]
+)
+def test_start_refuses_a_sign_in_key_in_the_ui_block(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    uvicorn_calls: list[dict[str, Any]],
+    key: str,
+    env: str,
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    path = tmp_path / "config.toml"
+    path.write_text(CONFIG.replace("[ui]\n", f'[ui]\n{key} = "off"\n'))
+
+    assert cli.main(["start", "-c", str(path)]) == EXIT_ERROR
+    assert f"set {env}" in capsys.readouterr().out
+    assert uvicorn_calls == []
+
+
 def test_start_refuses_bad_allowed_hosts_naming_the_variable(
     config_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], no_context: None
 ) -> None:
