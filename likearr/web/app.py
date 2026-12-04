@@ -1189,7 +1189,7 @@ def _not_found(request: Request, exc: Exception) -> Response:
     no nav, running-job pill or version. A fragment endpoint that answers its own 404 (a missing
     job, a missing run) never raises, so it never comes here."""
     web = _web(request)
-    if not signed_in(request.session, web.generation):
+    if not signed_in(request.session, web.generation, web.now().timestamp()):
         return PlainTextResponse("Not Found", status_code=404)
     return web.render(request, "missing.html", {"what": "page"}, status_code=404)
 
@@ -1308,7 +1308,7 @@ def create_app(settings: WebSettings) -> ASGIApp:
             https_only=False,
             path="/",
         ),
-        Middleware(AuthGateMiddleware, generation=lambda: web.generation),
+        Middleware(AuthGateMiddleware, generation=lambda: web.generation, now=lambda: web.now().timestamp()),
     ]
     routes = [
         Route("/healthz", healthz),
