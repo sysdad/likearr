@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+import urllib.parse
 from collections.abc import AsyncIterator, Container, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -48,7 +49,7 @@ from likearr.adapters.spotify import (
     reauth_due,
 )
 from likearr.adapters.state_sqlite import RunRow, SqliteState
-from likearr.config import ALLOWED_HOSTS_ENV, Config, ConfigError, is_mbid, load_config
+from likearr.config import ALLOWED_HOSTS_ENV, UI_PASSWORD_MIN_LENGTH, Config, ConfigError, is_mbid, load_config
 from likearr.core.cron import next_fire
 from likearr.core.explain import STATUSES, deniable, deny_note, more_note
 from likearr.models import PHASE_MARKER_APPLY, PROGRESS_MARKER_POST_RESOLVE, Diff, HealthRecord, RunStatus
@@ -65,6 +66,7 @@ from likearr.web.auth import (
     CrossOriginMiddleware,
     SecureCookieMiddleware,
     SecurityHeadersMiddleware,
+    host_allowed,
     password_matches,
     signed_in,
 )
@@ -1208,6 +1210,37 @@ def _unwritable(request: Request, exc: Exception) -> Response:
 # ---------------------------------------------------------------- the app
 
 
+def _check_sign_in(settings: WebSettings, config: Config, hosts: Sequence[str], *, any_ipv4: bool) -> None:
+    """Refuses a combination of sign-in settings that would leave no safe way in, and logs the
+    methods that are on.
+
+    Raises:
+        ValueError: `settings` breaks the invariant `start` already guarantees: a password is
+            ``None`` or 16+ characters, and with no password single sign-on is on.
+        ConfigError: single sign-on is on but `[ui] public_url`, which its redirect URI is built
+            from, is empty or names a host likearr does not answer to.
+    """
+    password, oidc = settings.password, settings.oidc
+    if (password is not None and len(password) < UI_PASSWORD_MIN_LENGTH) or (password is None and oidc is None):
+        raise ValueError("WebSettings needs a sign-in method: a password of 16+ characters, single sign-on, or both")
+    if oidc is not None:
+        if not config.ui.public_url:
+            raise ConfigError(
+                f"single sign-on needs [ui] public_url, the https address people reach likearr at: add a "
+                f"public_url line under [ui] in {settings.config_path} by hand, then restart likearr"
+            )
+        public_host = urllib.parse.urlsplit(config.ui.public_url).hostname or ""
+        if not host_allowed(public_host, hosts, any_ipv4=any_ipv4):
+            raise ConfigError(
+                f"single sign-on needs likearr to answer to [ui] public_url's host: add that host to "
+                f"{ALLOWED_HOSTS_ENV} in likearr's environment, then restart likearr"
+            )
+    methods = " and ".join(
+        m for m, on in (("password", password is not None), ("single sign-on", oidc is not None)) if on
+    )
+    log.info("sign-in methods: %s", methods)
+
+
 def create_app(settings: WebSettings) -> ASGIApp:
     """Build the app. Reads the config once for what cannot change without a restart: the hosts
     it answers to, the lock and the job root. Pages re-read it on every request.
@@ -1248,6 +1281,9 @@ def create_app(settings: WebSettings) -> ASGIApp:
         " and any IPv4 address" if any_ipv4 else "",
         ALLOWED_HOSTS_ENV,
     )
+    _check_sign_in(settings, config, hosts, any_ipv4=any_ipv4)
+    if settings.oidc is not None:
+        web.oidc_redirect_uri = f"{config.ui.public_url}/oidc/callback"
     middleware = [
         Middleware(AllowedHostMiddleware, allowed_hosts=hosts, any_ipv4=any_ipv4),
         Middleware(CrossOriginMiddleware),

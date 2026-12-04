@@ -164,6 +164,9 @@ class _Web:
         self.generation = secrets.token_hex(8)
         """The current session generation (see `auth.GENERATION_KEY`). In memory, so a restart
         also ends every session - as the fresh signing key already does."""
+        self.oidc_redirect_uri: str | None = None
+        """``<[ui] public_url>/oidc/callback`` when single sign-on is on, set once by `create_app`:
+        the authorize and token requests send this same value even if the file changes meanwhile."""
 
     def _cache_playlist_names(self, job_dir: Path) -> Mapping[str, str]:
         """A playlists job's finish hook: merge its answer into the names file. Runs only for a job

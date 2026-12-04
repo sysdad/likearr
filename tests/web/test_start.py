@@ -621,3 +621,43 @@ def test_start_takes_the_client_secret_out_of_the_environment(
 
     assert "LIKEARR_OIDC_CLIENT_SECRET" not in os.environ
     assert "LIKEARR_UI_PASSWORD" not in os.environ
+
+
+def test_single_sign_on_only_without_a_public_url_refuses_to_start(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    uvicorn_calls: list[dict[str, Any]],
+) -> None:
+    """A fresh install that is single sign-on only has to add `public_url` to the file by hand."""
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+    _set_oidc(monkeypatch)
+
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_ERROR
+
+    out = capsys.readouterr().out
+    assert "single sign-on needs [ui] public_url" in out
+    assert str(config_path) in out
+    assert OIDC_SECRET not in out
+    assert uvicorn_calls == []
+
+
+def test_single_sign_on_only_with_a_public_url_it_answers_to_serves(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    uvicorn_calls: list[dict[str, Any]],
+) -> None:
+    import likearr.web.server as server_module
+
+    monkeypatch.setattr(server_module, "setup_logging", lambda _verbose: None)
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+    monkeypatch.setenv("LIKEARR_ALLOWED_HOSTS", "likearr.example.com")
+    _set_oidc(monkeypatch)
+    path = tmp_path / "config.toml"
+    path.write_text(CONFIG.replace("[ui]\n", '[ui]\npublic_url = "https://likearr.example.com"\n'))
+
+    assert cli.main(["start", "-c", str(path)]) == EXIT_OK
+
+    assert len(uvicorn_calls) == 1

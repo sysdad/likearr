@@ -38,7 +38,7 @@ import logging
 import time
 import urllib.parse
 from collections import deque
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Mapping, MutableMapping, Sequence
 from typing import Any
 
 from likearr.config import ALLOWED_HOSTS_ENV
@@ -54,6 +54,7 @@ __all__ = [
     "SecurityHeadersMiddleware",
     "content_security_policy",
     "cross_origin_allowed",
+    "host_allowed",
     "password_matches",
     "refused_host_message",
     "signed_in",
@@ -332,6 +333,12 @@ def _is_ipv4(host: str) -> bool:
     return True
 
 
+def host_allowed(host: str, allowed_hosts: Collection[str], *, any_ipv4: bool) -> bool:
+    """Whether likearr answers to `host` (a Host header's part before the first ":"):
+    one of `allowed_hosts`, or with `any_ipv4` any IPv4 literal (see `AllowedHostMiddleware`)."""
+    return host in allowed_hosts or (any_ipv4 and _is_ipv4(host))
+
+
 def _sanitized(value: str) -> str:
     """`value` kept to printable ASCII and truncated to `_MAX_HOST_CHARS` - safe to put in a
     `text/plain` body or a log line built from a header nobody has checked yet."""
@@ -409,7 +416,7 @@ class AllowedHostMiddleware:
         # app builds its URLs from the first, so judging any other would check a name it never uses.
         raw_host = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"host"), "")
         matched = raw_host.split(":", 1)[0]
-        if matched in self.allowed_hosts or (self.any_ipv4 and _is_ipv4(matched)):
+        if host_allowed(matched, self.allowed_hosts, any_ipv4=self.any_ipv4):
             await self.app(scope, receive, send)
             return
         message = refused_host_message(raw_host)
