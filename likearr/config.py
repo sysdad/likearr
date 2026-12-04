@@ -103,14 +103,14 @@ class OidcSettings:
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> OidcSettings | None:
-        """The settings in `environ` (default `os.environ`), or ``None`` when none of
-        `OIDC_REQUIRED_ENV` is set.
+        """The settings in `environ` (default `os.environ`), or ``None`` when every one of
+        `OIDC_REQUIRED_ENV` is unset or blank (an empty env-file line counts as unset).
 
         Raises:
             ConfigError: one line naming each variable with a problem, never a value.
         """
         env = os.environ if environ is None else environ
-        if not any(name in env for name in OIDC_REQUIRED_ENV):
+        if not any(env.get(name, "").strip() for name in OIDC_REQUIRED_ENV):
             return None
         missing = [name for name in OIDC_REQUIRED_ENV if not env.get(name, "").strip()]
         if missing:

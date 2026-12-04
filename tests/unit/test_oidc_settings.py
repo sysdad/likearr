@@ -122,10 +122,18 @@ def test_a_blank_required_variable_refuses_naming_it(name: str, blank: str) -> N
     assert name in message
 
 
-def test_all_four_blank_refuses() -> None:
-    message = _refusal(dict.fromkeys(FULL, ""))
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_all_four_blank_is_no_single_sign_on(blank: str) -> None:
+    """Compose sets an empty env-file line to an empty string: blank everywhere means unset."""
+    assert OidcSettings.from_env(dict.fromkeys(FULL, blank)) is None
+    assert OidcSettings.from_env({**dict.fromkeys(FULL, blank), OIDC_PROVIDER_NAME_ENV: "Authentik"}) is None
 
-    for name in FULL:
+
+def test_one_non_blank_among_blanks_refuses_naming_the_blank_ones() -> None:
+    message = _refusal({**dict.fromkeys(FULL, ""), OIDC_ISSUER_ENV: ISSUER})
+
+    assert OIDC_ISSUER_ENV not in message
+    for name in set(FULL) - {OIDC_ISSUER_ENV}:
         assert name in message
 
 
