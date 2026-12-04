@@ -72,7 +72,7 @@ MAX_BODY_BYTES = 1024 * 1024
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-_OPEN_PATHS = frozenset({"/login", "/healthz", "/spotify/callback", "/favicon.ico"})
+_OPEN_PATHS = frozenset({"/login", "/healthz", "/spotify/callback", "/favicon.ico", "/oidc/start", "/oidc/callback"})
 """The paths that answer without a session, matched exactly; `/static/` (`_OPEN_PREFIX`) is open
 too, matched as a prefix. The login form and the container healthcheck need none by design;
 `/spotify/callback` is reached by a cross-site GET redirect from Spotify that never carries the
@@ -81,7 +81,10 @@ too, matched as a prefix. The login form and the container healthcheck need none
 cookie for every route. `/favicon.ico` is what a browser asks for on its own, ignoring the
 `<link rel="icon">` in the page head - without this entry a logged-out visitor's request for it
 303s to `/login` instead of getting the icon. A prefix match would also open "/loginx" and any
-later route that happens to start the same way."""
+later route that happens to start the same way. `/oidc/start` and `/oidc/callback` are single
+sign-on, which an anonymous visitor starts and the provider ends by a cross-site redirect; both are
+registered only when single sign-on is configured, and the callback binds itself to the browser
+that started it with a signed cookie (see `web.routes.oidc`)."""
 
 _OPEN_PREFIX = "/static/"
 """The stylesheet and script the login form needs. A mount, so it is matched as a prefix."""

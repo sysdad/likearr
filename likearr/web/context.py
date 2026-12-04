@@ -22,6 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+from itsdangerous import URLSafeTimedSerializer
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 from starlette.templating import Jinja2Templates
@@ -174,9 +175,14 @@ class _Web:
         also ends every session - as the fresh signing key already does."""
         self.oidc = OidcProvider(settings.oidc, transport=settings.oidc_transport) if settings.oidc else None
         """The single sign-on provider and its caches, or ``None`` when single sign-on is off."""
+        self.oidc_public_url: str = ""
+        """``[ui] public_url`` as it was at start, when single sign-on is on; set once by `create_app`."""
         self.oidc_redirect_uri: str | None = None
         """``<[ui] public_url>/oidc/callback`` when single sign-on is on, set once by `create_app`:
         the authorize and token requests send this same value even if the file changes meanwhile."""
+        self.oidc_cookie = URLSafeTimedSerializer(secrets.token_urlsafe(32), salt="likearr-oidc-transaction")
+        """Signs single sign-on's transaction cookie (`routes.oidc`). Its key is made here, so a
+        restart ends every sign-in still in progress, as it ends every session."""
 
     def _cache_playlist_names(self, job_dir: Path) -> Mapping[str, str]:
         """A playlists job's finish hook: merge its answer into the names file. Runs only for a job
@@ -401,6 +407,14 @@ class _Web:
             one_click = spotify_connect.one_click_form_action(request.headers.get("host", ""), config.ui.public_url)
             if one_click:
                 response.headers["content-security-policy"] = content_security_policy(form_action=one_click)
+        return response
+
+    def render_login(self, request: Request, error: str = "", status_code: int = 200) -> Response:
+        """The login page, for a visitor who may not be signed in: rendered from its own context
+        only, so it carries no nav data (Review badge, running job, flash) and never touches the
+        session. Also the page every single sign-on failure shows. Never cached."""
+        response = self.templates.TemplateResponse(request, "login.html", {"error": error}, status_code=status_code)
+        response.headers["cache-control"] = "no-store"
         return response
 
 

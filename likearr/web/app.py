@@ -86,6 +86,7 @@ from likearr.web.plans import (
     run_change_sections,
 )
 from likearr.web.routes import cleanup as cleanup_routes
+from likearr.web.routes import oidc as oidc_routes
 from likearr.web.routes import plans as plans_routes
 from likearr.web.routes import settings as settings_routes
 from likearr.web.routes.cleanup import _prune_or_none
@@ -1287,6 +1288,7 @@ def create_app(settings: WebSettings) -> ASGIApp:
     )
     _check_sign_in(settings, config, hosts, any_ipv4=any_ipv4)
     if settings.oidc is not None:
+        web.oidc_public_url = config.ui.public_url
         web.oidc_redirect_uri = f"{config.ui.public_url}/oidc/callback"
     middleware = [
         Middleware(AllowedHostMiddleware, allowed_hosts=hosts, any_ipv4=any_ipv4),
@@ -1326,6 +1328,7 @@ def create_app(settings: WebSettings) -> ASGIApp:
         *settings_routes.ROUTES,
         *cleanup_routes.ROUTES,
         *plans_routes.ROUTES,
+        *(oidc_routes.ROUTES if settings.oidc is not None else ()),
         Route("/jobs", jobs_page, methods=["GET"]),
         Route("/jobs/{job_id}", job_page, methods=["GET"]),
         Route("/jobs/{job_id}/fragment", job_fragment, methods=["GET"]),
