@@ -17,6 +17,7 @@ PYPROJECT_PATH = Path(__file__).resolve().parents[2] / "pyproject.toml"
 WEB_PACKAGES = {
     "itsdangerous",
     "jinja2",
+    "joserfc",
     "python-multipart",
     "starlette",
     "tomlkit",
