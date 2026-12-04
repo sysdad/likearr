@@ -285,7 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     start = subparsers.add_parser(
         "start",
-        help="the likearr service: web UI, scheduler and job runner (needs LIKEARR_UI_PASSWORD)",
+        help="the likearr service: web UI, scheduler and job runner (needs LIKEARR_UI_PASSWORD or single sign-on)",
     )
     start.add_argument(
         "--host", default="127.0.0.1", help="address to listen on (default: 127.0.0.1; 0.0.0.0 in a container)"
@@ -410,9 +410,10 @@ def _dispatch(args: argparse.Namespace) -> int:
 def _start(args: argparse.Namespace) -> int:
     """`likearr start`. Never builds a `Context`: the server reads, and its child jobs do the work.
 
-    Fails closed: without ``LIKEARR_UI_PASSWORD``, or with one shorter than
-    ``UI_PASSWORD_MIN_LENGTH``, there is no server, because a UI that can unmonitor hundreds of
-    albums must not start open or behind a guessable password. The web dependencies are imported
+    Fails closed: with no way to sign in - password login on without ``LIKEARR_UI_PASSWORD``, or
+    off without single sign-on - or a password shorter than ``UI_PASSWORD_MIN_LENGTH``, there is
+    no server, because a UI that can unmonitor hundreds of albums must not start open or behind a
+    guessable password (`_sign_in_methods`). The web dependencies are imported
     here and nowhere else, so every other command starts without paying for uvicorn's import.
     """
     from likearr.web.server import serve

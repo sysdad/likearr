@@ -412,8 +412,20 @@ class _Web:
     def render_login(self, request: Request, error: str = "", status_code: int = 200) -> Response:
         """The login page, for a visitor who may not be signed in: rendered from its own context
         only, so it carries no nav data (Review badge, running job, flash) and never touches the
-        session. Also the page every single sign-on failure shows. Never cached."""
-        response = self.templates.TemplateResponse(request, "login.html", {"error": error}, status_code=status_code)
+        session. Also the page every single sign-on failure shows. Never cached.
+
+        It shows the password form only while password login is on, and the single sign-on link
+        while that is configured. Whether the provider is unavailable comes from its cache, never
+        a fetch."""
+        sso = None
+        if self.oidc is not None:
+            sso = {
+                "href": f"{self.oidc_public_url}/oidc/start",
+                "name": self.oidc.settings.provider_name,
+                "unavailable": self.oidc.available() is False,
+            }
+        context = {"error": error, "password_login": self.settings.password is not None, "sso": sso}
+        response = self.templates.TemplateResponse(request, "login.html", context, status_code=status_code)
         response.headers["cache-control"] = "no-store"
         return response
 

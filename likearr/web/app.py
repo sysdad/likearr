@@ -190,7 +190,7 @@ def favicon_ico(request: Request) -> Response:
 
 
 def login_form(request: Request) -> Response:
-    return _web(request).render(request, "login.html", {"error": ""})
+    return _web(request).render_login(request)
 
 
 async def login(request: Request) -> Response:
@@ -208,7 +208,7 @@ async def login(request: Request) -> Response:
     wait = web.limiter.blocked_for(address)
     if wait > 0:
         error = f"Too many attempts. Try again in {int(wait) + 1} seconds."
-        return web.render(request, "login.html", {"error": error}, status_code=429)
+        return web.render_login(request, error, status_code=429)
     given = form.get("password")
     if isinstance(given, str) and password_matches(given, web.settings.password or ""):
         web.limiter.succeeded(address)
@@ -218,12 +218,13 @@ async def login(request: Request) -> Response:
         return RedirectResponse("/", status_code=303)
     web.limiter.failed(address)
     log.warning("failed login from %s", address)
-    return web.render(request, "login.html", {"error": "That is not the password."}, status_code=401)
+    return web.render_login(request, "That is not the password.", status_code=401)
 
 
 async def logout(request: Request) -> Response:
     """End the session, and every copy of its cookie: a signed cookie cannot be revoked, so the
-    generation it names is. One user, one password: logging out logs out every browser."""
+    generation it names is. Logging out logs out every browser, whichever way each signed in. It
+    does not end the single sign-on provider's own session."""
     _web(request).end_sessions()
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
@@ -1314,7 +1315,8 @@ def create_app(settings: WebSettings) -> ASGIApp:
         Route("/healthz", healthz),
         Route("/favicon.ico", favicon_ico, methods=["GET"]),
         Route("/login", login_form, methods=["GET"]),
-        Route("/login", login, methods=["POST"]),
+        # Not registered with password login off: a POST answers 405, and no form can sign in.
+        *([Route("/login", login, methods=["POST"])] if settings.password is not None else []),
         Route("/logout", logout, methods=["POST"]),
         Route("/", status),
         Route("/run-now", run_now, methods=["POST"]),

@@ -16,7 +16,14 @@ Env vars (secrets):
   LIKEARR_SPOTIFY_CLIENT_ID     Spotify app client id (required for Spotify)
   LIKEARR_SPOTIFY_CLIENT_SECRET optional; PKCE flow needs none
   LIKEARR_MQTT_USERNAME / LIKEARR_MQTT_PASSWORD   optional, for the MQTT health sink
-  LIKEARR_UI_PASSWORD           required by `likearr start` (the web UI) only, 16+ characters
+  LIKEARR_UI_PASSWORD           `likearr start` (the web UI) only, 16+ characters; required while
+                                password login is on
+  LIKEARR_OIDC_CLIENT_SECRET    single sign-on's client secret, with the other LIKEARR_OIDC_ settings
+
+Env vars (sign-in, `likearr start` only; see `OidcSettings`):
+  LIKEARR_UI_PASSWORD_LOGIN     optional, on (the default) or off; off leaves single sign-on only
+  LIKEARR_OIDC_ISSUER / LIKEARR_OIDC_CLIENT_ID / LIKEARR_OIDC_ALLOWED_GROUPS   single sign-on
+  LIKEARR_OIDC_PROVIDER_NAME    optional, the sign-in link's label
 """
 
 from __future__ import annotations

@@ -653,3 +653,104 @@ def test_the_code_in_a_callback_access_line_is_redacted(capsys: pytest.CaptureFi
     err = capsys.readouterr().err
     assert "/oidc/callback?state=some-state&code=" in err
     assert CODE not in err
+
+
+# ---------------------------------------------------------------- the login page
+
+SSO_LINK = f'<a href="{PUBLIC_URL}/oidc/start"'
+
+
+def test_with_password_login_off_the_form_is_hidden_and_the_link_shown(client: TestClient) -> None:
+    page = client.get("/login")
+
+    assert page.status_code == 200
+    assert 'name="password"' not in page.text
+    assert 'action="/login"' not in page.text
+    assert SSO_LINK in page.text
+    assert "Sign in with single sign-on" in page.text
+    assert page.headers["cache-control"] == "no-store"
+
+
+def test_with_password_login_off_posting_a_password_is_405_and_sets_no_session(client: TestClient) -> None:
+    for data in ({"password": PASSWORD}, {"password": ""}):
+        response = client.post("/login", data=data, follow_redirects=False)
+
+        assert response.status_code == 405
+        assert not [h for h in response.headers.get_list("set-cookie") if h.startswith(f"{SESSION}=")]
+    assert client.get("/", follow_redirects=False).status_code == 303
+
+
+def test_the_single_sign_on_control_is_a_link_not_a_form(client: TestClient) -> None:
+    page = client.get("/login").text
+
+    assert "/oidc/start" not in "".join(part for part in page.split("<form")[1:])
+    assert page.count("/oidc/start") == 1
+
+
+def test_the_link_names_the_provider(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
+    app = _app(tmp_path, fake, now, oidc=replace(SETTINGS, provider_name="Authentik"))
+    with TestClient(app, base_url=BASE) as c:
+        assert "Sign in with Authentik" in c.get("/login").text
+
+
+def test_with_both_methods_both_work(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
+    app = _app(tmp_path, fake, now, password=PASSWORD)
+    with TestClient(app, base_url=BASE) as c:
+        page = c.get("/login").text
+        assert 'name="password"' in page
+        assert SSO_LINK in page
+        assert c.post("/login", data={"password": PASSWORD}, follow_redirects=False).status_code == 303
+        assert c.get("/", follow_redirects=False).status_code == 200
+    with TestClient(app, base_url=BASE) as c:
+        _sign_in(app, c, fake, now)
+        assert c.get("/", follow_redirects=False).status_code == 200
+
+
+def test_without_single_sign_on_there_is_no_link(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
+    app = _app(tmp_path, fake, now, password=PASSWORD, oidc=None)
+    with TestClient(app, base_url=BASE) as c:
+        page = c.get("/login").text
+
+    assert 'name="password"' in page
+    assert "/oidc/start" not in page
+    assert "single sign-on" not in page.lower()
+
+
+def test_the_login_page_never_fetches_from_the_provider(client: TestClient, fake: FakeProvider) -> None:
+    page = client.get("/login").text
+
+    assert fake.requests == []
+    assert "unavailable" not in page
+
+
+def test_with_the_provider_down_the_login_page_says_unavailable_without_fetching(
+    client: TestClient, fake: FakeProvider
+) -> None:
+    fake.down = True
+    client.get("/oidc/start", follow_redirects=False)
+    asked = len(fake.requests)
+
+    page = client.get("/login").text
+
+    assert "Single sign-on is unavailable right now." in page
+    assert len(fake.requests) == asked
+
+
+def _anonymous(text: str) -> None:
+    assert "Log out" not in text
+    assert 'class="count"' not in text
+    assert 'href="/plan"' not in text
+    assert "app-footer" not in text
+
+
+def test_a_refused_callback_shows_no_nav(client: TestClient) -> None:
+    _anonymous(_refused(_callback(client)))
+
+
+def test_the_proxy_host_page_shows_no_nav(app: Any) -> None:
+    with TestClient(app, base_url="https://testserver") as other:
+        _anonymous(other.get("/oidc/start?h=1").text)
+
+
+def test_the_login_page_shows_no_nav(client: TestClient) -> None:
+    _anonymous(client.get("/login").text)

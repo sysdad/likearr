@@ -5,10 +5,16 @@
 {% block content %}
 <h1>Log in</h1>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if sso %}
+{% if sso.unavailable %}<p class="warn">Single sign-on is unavailable right now.</p>{% endif %}
+<p class="sso"><a href="{{ sso.href }}" class="button primary">Sign in with {{ sso.name }}</a></p>
+{% endif %}
+{% if password_login %}
 <form method="post" action="/login" class="login">
   <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+  <input id="password" name="password" type="password" autocomplete="current-password"{% if not sso %} autofocus{% endif %} required>
   <p class="help">The LIKEARR_UI_PASSWORD you set when you installed likearr.</p>
-  <button type="submit" class="primary">Log in</button>
+  <button type="submit"{% if not sso %} class="primary"{% endif %}>Log in</button>
 </form>
+{% endif %}
 {% endblock %}
