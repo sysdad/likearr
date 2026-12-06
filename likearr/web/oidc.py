@@ -12,7 +12,6 @@ secret. Errors carry the name of the check that failed and a message that is saf
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import hmac
 import json
@@ -130,10 +129,11 @@ def discovery_url(issuer: str) -> str:
 def _origin(url: str) -> tuple[str, str, int | None] | None:
     try:
         parsed = httpx.URL(url)
-    except (httpx.InvalidURL, TypeError):
+        port = parsed.port if parsed.port is not None else {"http": 80, "https": 443}.get(parsed.scheme)
+        return parsed.scheme, parsed.host, port
+    except (httpx.InvalidURL, TypeError, ValueError):
+        # ValueError covers idna.IDNAError: a host that does not encode.
         return None
-    port = parsed.port if parsed.port is not None else {"http": 80, "https": 443}.get(parsed.scheme)
-    return parsed.scheme, parsed.host, port
 
 
 def _is_https_url(value: object) -> bool:
@@ -193,7 +193,8 @@ def parse_discovery(document: object, issuer: str) -> ProviderMetadata:
 
 def build_key_set(document: object) -> tuple[Key, ...]:
     """The signature keys in a JWKS: ``kty`` RSA, EC or OKP, with ``use`` absent or ``sig``, as
-    public keys. Anything else, a symmetric ``oct`` key above all, is dropped.
+    public keys. Anything else, a symmetric ``oct`` key above all, is dropped, as is any entry that
+    cannot be imported for whatever reason.
 
     Raises:
         ProviderUnavailable: `document` is not a JWKS.
@@ -203,11 +204,14 @@ def build_key_set(document: object) -> tuple[Key, ...]:
         raise ProviderUnavailable("jwks", "the provider's signing keys are not a JSON Web Key Set")
     keys: list[Key] = []
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("kty") not in _KEY_TYPES or entry.get("use", "sig") != "sig":
+        if not isinstance(entry, dict):
+            continue
+        kty = entry.get("kty")
+        if not isinstance(kty, str) or kty not in _KEY_TYPES or entry.get("use", "sig") != "sig":
             continue
         try:
             keys.append(jwk.import_key({k: v for k, v in entry.items() if k not in _PRIVATE_MEMBERS}))
-        except (JoseError, ValueError, TypeError):
+        except Exception:  # one unusable key (an unknown curve raises KeyError) never spoils the rest
             continue
     return tuple(keys)
 
@@ -433,6 +437,13 @@ def _get_json(url: str, *, issuer: str, transport: httpx.BaseTransport | None, c
         raise ProviderUnavailable(check, f"the provider's {what} is not JSON") from None
 
 
+def _unavailable(exc: Exception, check: str, what: str) -> ProviderUnavailable:
+    """`exc` as a `ProviderUnavailable`: as it is, or for an unexpected error, one naming only its type."""
+    if isinstance(exc, ProviderUnavailable):
+        return exc
+    return ProviderUnavailable(check, f"the provider's {what} could not be used ({type(exc).__name__})")
+
+
 class OidcProvider:
     """One configured provider: its discovery document and signing keys, cached.
 
@@ -496,13 +507,14 @@ class OidcProvider:
                     what="discovery document",
                 )
                 metadata = parse_discovery(document, self.settings.issuer)
-            except ProviderUnavailable as exc:
+            except Exception as exc:  # anything unexpected is a failed fetch, cached like one
+                failure = _unavailable(exc, "discovery", "discovery document")
                 self._retry_at = now + FAILURE_RETRY_S
-                self._failure = exc
-                log.warning("single sign-on is unavailable: %s", exc)
+                self._failure = failure
+                log.warning("single sign-on is unavailable: %s", failure)
                 if self._metadata is not None:
                     return self._metadata
-                raise
+                raise failure from None
             self._metadata, self._fetched_at, self._failure = metadata, now, None
             return metadata
 
@@ -537,13 +549,14 @@ class OidcProvider:
                     what="signing keys",
                 )
                 keys = build_key_set(document)
-            except ProviderUnavailable as exc:
+            except Exception as exc:  # anything unexpected is a failed fetch, cached like one
+                failure = _unavailable(exc, "jwks", "signing keys")
                 self._keys_retry_at = now + FAILURE_RETRY_S
-                self._keys_failure = exc
-                log.warning("single sign-on is unavailable: %s", exc)
+                self._keys_failure = failure
+                log.warning("single sign-on is unavailable: %s", failure)
                 if self._keys is not None:
                     return self._keys
-                raise
+                raise failure from None
             self._keys, self._keys_at, self._keys_failure = keys, now, None
             return keys
 
@@ -586,5 +599,9 @@ class OidcProvider:
     def warm_up(self) -> None:
         """Fetch what sign-in needs ahead of the first sign-in. A failure is logged, never raised:
         the scheduler and jobs run whatever the provider's state."""
-        with contextlib.suppress(ProviderUnavailable):
+        try:
             self.keys()
+        except ProviderUnavailable:
+            pass  # already logged
+        except Exception as exc:  # warm-up runs on its own thread and must never die loudly
+            log.warning("single sign-on could not warm up (%s)", type(exc).__name__)

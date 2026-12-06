@@ -287,6 +287,34 @@ def test_an_invalid_document_is_negatively_cached_too(provider: OidcProvider, fa
     assert fake.count(DISCOVERY_PATH) == 1
 
 
+def test_an_endpoint_host_that_does_not_encode_is_negatively_cached(provider: OidcProvider, fake: FakeProvider) -> None:
+    fake.discovery["userinfo_endpoint"] = "https://xn--a.example.com/x"
+
+    for _ in range(2):
+        with pytest.raises(ProviderUnavailable):
+            provider.metadata()
+    assert fake.count(DISCOVERY_PATH) == 1
+    assert provider.available() is False
+
+
+def test_an_unexpected_error_while_parsing_discovery_is_unavailable(
+    provider: OidcProvider, fake: FakeProvider, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom(document: object, issuer: str) -> Any:
+        raise RuntimeError("SENTINEL-detail")
+
+    monkeypatch.setattr("likearr.web.oidc.parse_discovery", boom)
+
+    with caplog.at_level(logging.WARNING, logger="likearr.web.oidc"):
+        for _ in range(2):
+            with pytest.raises(ProviderUnavailable) as caught:
+                provider.metadata()
+            assert caught.value.check == "discovery"
+    assert fake.count(DISCOVERY_PATH) == 1
+    assert "RuntimeError" in caplog.text
+    assert "SENTINEL-detail" not in caplog.text
+
+
 def test_a_failed_refresh_keeps_the_last_good_document(
     provider: OidcProvider, fake: FakeProvider, clock: Clock
 ) -> None:
@@ -322,6 +350,20 @@ def test_warm_up_fetches_and_never_raises(provider: OidcProvider, fake: FakeProv
     fresh = OidcProvider(SETTINGS, transport=FakeProvider().transport)
     fresh.warm_up()
     assert fresh.available() is True
+
+
+def test_warm_up_survives_an_unexpected_error(
+    provider: OidcProvider, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom(*, unknown_kid: bool = False) -> Any:
+        raise RuntimeError("SENTINEL-detail")
+
+    monkeypatch.setattr(provider, "keys", boom)
+
+    with caplog.at_level(logging.WARNING, logger="likearr.web.oidc"):
+        provider.warm_up()
+    assert "RuntimeError" in caplog.text
+    assert "SENTINEL-detail" not in caplog.text
 
 
 # ---------------------------------------------------------------- warm-up at start
@@ -418,6 +460,35 @@ def test_the_key_set_keeps_signing_keys_only() -> None:
     )
 
     assert _kids(keys) == ["rsa-1", "ec-1"]
+
+
+def test_a_key_on_an_unsupported_curve_is_skipped() -> None:
+    keys = build_key_set(
+        {"keys": [public(RSA_KEY), {"kty": "EC", "crv": "BP-256", "x": "AAAA", "y": "AAAA", "kid": "bp-1"}]}
+    )
+
+    assert _kids(keys) == ["rsa-1"]
+
+
+def test_a_key_type_that_is_not_a_string_is_skipped() -> None:
+    assert _kids(build_key_set({"keys": [{"kty": ["RSA"]}, public(RSA_KEY)]})) == ["rsa-1"]
+
+
+def test_an_unexpected_error_while_parsing_keys_is_unavailable(
+    provider: OidcProvider, fake: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider.metadata()
+
+    def boom(document: object) -> Any:
+        raise RuntimeError("SENTINEL-detail")
+
+    monkeypatch.setattr("likearr.web.oidc.build_key_set", boom)
+
+    for _ in range(2):
+        with pytest.raises(ProviderUnavailable) as caught:
+            provider.keys()
+        assert caught.value.check == "jwks"
+    assert fake.count(JWKS_PATH) == 1
 
 
 def test_private_members_of_a_published_key_are_dropped() -> None:

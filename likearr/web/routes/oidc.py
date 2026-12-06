@@ -125,6 +125,7 @@ class _Refused(Exception):
         self.status = status
 
 
+FAILED = "Single sign-on failed. Try again."
 STARTED_ELSEWHERE = "This sign-in expired or was started in another browser. Try again."
 _ERROR_CODE = re.compile(r"[a-z_]+")
 
@@ -207,6 +208,8 @@ async def _checked_claims(web: _Web, request: Request) -> dict[str, Any]:
         raise _Refused("discovery", UNAVAILABLE, 503) from None
     except OidcError as exc:
         raise _Refused(exc.check, f"Single sign-on failed: {exc}.") from None
+    except Exception as exc:  # never a bare 500 that leaves the transaction cookie behind
+        raise _Refused(f"token exchange ({type(exc).__name__})", FAILED, 500) from None
     _check_groups(provider.settings.allowed_groups, claims)
     return claims
 

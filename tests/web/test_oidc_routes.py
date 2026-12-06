@@ -538,6 +538,25 @@ def test_a_provider_unreachable_for_discovery_at_the_callback_is_unavailable(
     assert "unavailable" in _refused(_callback(client, flow), 503)
 
 
+def test_an_unexpected_error_at_the_callback_renders_the_failure_page(
+    app: Any, client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    flow = _flow(app, client)
+
+    def boom(**_: Any) -> str:
+        raise RuntimeError("SENTINEL-detail")
+
+    monkeypatch.setattr(_web(app).oidc, "exchange", boom)
+
+    with caplog.at_level(logging.WARNING):
+        text = _refused(_callback(client, flow), 500)
+
+    assert "Single sign-on failed" in text
+    assert "RuntimeError" in caplog.text
+    assert "SENTINEL-detail" not in caplog.text
+    assert "SENTINEL-detail" not in text
+
+
 # Groups
 
 
