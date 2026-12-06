@@ -283,6 +283,20 @@ def test_a_provider_that_is_down_is_not_asked_again_for_a_minute(
     assert provider.available() is True
 
 
+def test_unavailable_lasts_only_as_long_as_the_retry_window(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    fake.down = True
+    with pytest.raises(ProviderUnavailable):
+        provider.metadata()
+
+    clock.t += FAILURE_RETRY_S - 1
+    assert provider.available() is False
+    clock.t += 1
+    assert provider.available() is None
+    assert fake.count(DISCOVERY_PATH) == 1
+
+
 def test_an_invalid_document_is_negatively_cached_too(provider: OidcProvider, fake: FakeProvider, clock: Clock) -> None:
     fake.discovery["issuer"] = "https://auth.example.com/"
 

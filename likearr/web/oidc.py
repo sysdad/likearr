@@ -488,10 +488,11 @@ class OidcProvider:
 
     def available(self) -> bool | None:
         """From the cache only, never a fetch: ``True`` while a usable discovery document is held,
-        ``False`` when the last fetch failed and none is, ``None`` before the first fetch."""
+        ``False`` when none is and the last fetch failed less than `FAILURE_RETRY_S` ago, ``None``
+        otherwise (not known)."""
         if self._metadata is not None:
             return True
-        return False if self._failure is not None else None
+        return False if self._failure is not None and self._clock() < self._retry_at else None
 
     def metadata(self) -> ProviderMetadata:
         """The discovery document, fetched when none is held or it is `DISCOVERY_TTL_S` old.
