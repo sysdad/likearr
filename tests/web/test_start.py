@@ -543,7 +543,7 @@ def test_a_short_password_refuses_even_with_single_sign_on(
     no_context: None,
     served: list[dict[str, Any]],
 ) -> None:
-    monkeypatch.setenv("LIKEARR_UI_PASSWORD", "Kw7vRbX2pLm9tQs")
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", "Kw7vRbX2pLm9tQs")  # gitleaks:allow (a test value)
     _set_oidc(monkeypatch)
 
     out = _refused(config_path, capsys, served)
