@@ -40,8 +40,7 @@ from likearr.web.auth import (
     _sanitized,
 )
 from likearr.web.context import _Web, _web
-from likearr.web.oidc import OidcError, ProviderUnavailable, authorize_url
-from likearr.web.spotify_connect import public_origin
+from likearr.web.oidc import OidcError, ProviderUnavailable, at_public_host, authorize_url
 
 __all__ = ["ROUTES", "TRANSACTION_COOKIE", "TRANSACTION_MAX_AGE_S"]
 
@@ -71,17 +70,18 @@ async def oidc_start(request: Request) -> Response:
     """GET /oidc/start: mint ``state``, ``nonce`` and the PKCE verifier, keep them in the signed
     transaction cookie, and send the browser to the provider.
 
-    The callback must reach likearr at ``[ui] public_url``, where the cookie is set, so a start at
-    any other address is redirected there once (``?h=1``). If it still arrives elsewhere, a proxy is
-    rewriting the Host header, and the page says so instead of redirecting again."""
+    The cookie must be set at ``[ui] public_url``, over https, where the callback lands, so a start
+    without ``?h=1`` is always redirected there with it. A start with it that does not arrive at
+    that host means a proxy is rewriting the Host header, and the page says so instead of
+    redirecting again."""
     web = _web(request)
     provider = web.oidc
     assert provider is not None and web.oidc_redirect_uri is not None
-    if public_origin(request.headers.get("host", ""), web.oidc_public_url) is None:
-        if request.query_params.get("h") == "1":
-            log.warning("single sign-on could not start: the request did not arrive at [ui] public_url's host")
-            return web.render_login(request, PROXY_HOST, status_code=400)
+    if request.query_params.get("h") != "1":
         return _no_store(RedirectResponse(f"{web.oidc_public_url}/oidc/start?h=1", status_code=303))
+    if not at_public_host(request.headers.get("host", ""), web.oidc_public_url):
+        log.warning("single sign-on could not start: the request did not arrive at [ui] public_url's host")
+        return web.render_login(request, PROXY_HOST, status_code=400)
     try:
         metadata = await anyio.to_thread.run_sync(provider.metadata, limiter=web.oidc_limiter())
     except ProviderUnavailable:

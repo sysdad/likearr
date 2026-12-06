@@ -433,7 +433,7 @@ class _Web:
         sso = None
         if self.oidc is not None:
             sso = {
-                "href": f"{self.oidc_public_url}/oidc/start",
+                "href": f"{self.oidc_public_url}/oidc/start?h=1",
                 "name": self.oidc.settings.provider_name,
                 "unavailable": self.oidc.available() is False,
             }

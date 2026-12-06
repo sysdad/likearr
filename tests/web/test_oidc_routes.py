@@ -36,6 +36,9 @@ BASE = PUBLIC_URL
 COOKIE = "__Host-likearr_oidc"
 SESSION = "likearr_session"
 SESSION_SECRET = "session-secret-for-tests"
+BARE_START = "/oidc/start"
+START = "/oidc/start?h=1"
+"""Where the login page's link points: straight at the public URL, already marked as redirected."""
 ANY_GROUP = replace(SETTINGS, allowed_groups=None)
 
 
@@ -64,9 +67,9 @@ def now() -> Now:
     return Now()
 
 
-def _config(tmp_path: Path) -> Path:
+def _config(tmp_path: Path, public_url: str = PUBLIC_URL) -> Path:
     path = tmp_path / "config.toml"
-    path.write_text(CONFIG.replace("[ui]\n", f'[ui]\npublic_url = "{PUBLIC_URL}"\n'))
+    path.write_text(CONFIG.replace("[ui]\n", f'[ui]\npublic_url = "{public_url}"\n'))
     return path
 
 
@@ -77,10 +80,11 @@ def _app(
     *,
     password: str | None = None,
     oidc: OidcSettings | None = SETTINGS,
+    public_url: str = PUBLIC_URL,
 ) -> Any:
     return create_app(
         WebSettings(
-            config_path=_config(tmp_path),
+            config_path=_config(tmp_path, public_url),
             password=password,
             oidc=oidc,
             oidc_transport=fake.transport,
@@ -126,7 +130,7 @@ def _transaction(app: Any, response: Any) -> dict[str, str]:
 
 
 def test_start_redirects_to_the_provider_with_every_parameter_and_s256(app: Any, client: TestClient) -> None:
-    response = client.get("/oidc/start", follow_redirects=False)
+    response = client.get(START, follow_redirects=False)
 
     assert response.status_code == 303
     location = urllib.parse.urlsplit(response.headers["location"])
@@ -152,15 +156,15 @@ def test_start_asks_for_groups_when_a_group_list_is_set_and_the_provider_offers_
 ) -> None:
     fake.discovery["scopes_supported"] = ["openid", "profile", "groups"]
     with TestClient(_app(tmp_path, fake, now, oidc=oidc), base_url=BASE) as client:
-        response = client.get("/oidc/start?h=1", follow_redirects=False)
+        response = client.get(START, follow_redirects=False)
 
     params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(response.headers["location"]).query))
     assert params["scope"] == expected
 
 
 def test_start_mints_fresh_random_values_each_time(app: Any, client: TestClient) -> None:
-    first = _transaction(app, client.get("/oidc/start", follow_redirects=False))
-    second = _transaction(app, client.get("/oidc/start", follow_redirects=False))
+    first = _transaction(app, client.get(START, follow_redirects=False))
+    second = _transaction(app, client.get(START, follow_redirects=False))
 
     for name in ("state", "nonce", "verifier"):
         assert first[name] != second[name]
@@ -170,7 +174,7 @@ def test_start_mints_fresh_random_values_each_time(app: Any, client: TestClient)
 
 
 def test_the_transaction_cookie_is_host_prefixed_secure_lax_and_short_lived(client: TestClient) -> None:
-    response = client.get("/oidc/start", follow_redirects=False)
+    response = client.get(START, follow_redirects=False)
 
     header = _set_cookie(response, COOKIE)
     attributes = _attributes(header)
@@ -179,11 +183,11 @@ def test_the_transaction_cookie_is_host_prefixed_secure_lax_and_short_lived(clie
 
 
 def test_start_is_never_cached(client: TestClient) -> None:
-    assert client.get("/oidc/start", follow_redirects=False).headers["cache-control"] == "no-store"
+    assert client.get(START, follow_redirects=False).headers["cache-control"] == "no-store"
 
 
 def test_start_needs_no_session_and_sets_none(client: TestClient) -> None:
-    response = client.get("/oidc/start", follow_redirects=False)
+    response = client.get(START, follow_redirects=False)
 
     assert response.status_code == 303
     assert not [h for h in response.headers.get_list("set-cookie") if h.startswith("likearr_session=")]
@@ -191,7 +195,7 @@ def test_start_needs_no_session_and_sets_none(client: TestClient) -> None:
 
 def test_start_from_another_host_redirects_once_to_the_public_url(app: Any) -> None:
     with TestClient(app, base_url="https://testserver") as other:
-        response = other.get("/oidc/start", follow_redirects=False)
+        response = other.get(BARE_START, follow_redirects=False)
 
     assert response.status_code == 303
     assert response.headers["location"] == f"{PUBLIC_URL}/oidc/start?h=1"
@@ -199,9 +203,27 @@ def test_start_from_another_host_redirects_once_to_the_public_url(app: Any) -> N
     assert not response.headers.get_list("set-cookie")
 
 
+def test_a_start_without_the_marker_always_redirects_to_the_public_url(client: TestClient) -> None:
+    response = client.get(BARE_START, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{PUBLIC_URL}/oidc/start?h=1"
+    assert response.headers["cache-control"] == "no-store"
+    assert not response.headers.get_list("set-cookie")
+
+
+def test_a_port_in_the_public_url_does_not_stop_the_start(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
+    app = _app(tmp_path, fake, now, public_url="https://likearr.example.com:8443")
+    with TestClient(app, base_url="https://likearr.example.com") as client:
+        response = client.get(START, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith(DISCOVERY["authorization_endpoint"])
+
+
 def test_a_redirected_start_that_still_arrives_at_another_host_explains_the_proxy(app: Any) -> None:
     with TestClient(app, base_url="https://testserver") as other:
-        response = other.get("/oidc/start?h=1", follow_redirects=False)
+        response = other.get(START, follow_redirects=False)
 
     assert response.status_code == 400
     assert "Host header" in response.text
@@ -210,7 +232,7 @@ def test_a_redirected_start_that_still_arrives_at_another_host_explains_the_prox
 
 
 def test_a_redirected_start_at_the_public_url_carries_on(client: TestClient) -> None:
-    response = client.get("/oidc/start?h=1", follow_redirects=False)
+    response = client.get(START, follow_redirects=False)
 
     assert response.status_code == 303
     assert response.headers["location"].startswith(DISCOVERY["authorization_endpoint"])
@@ -221,7 +243,7 @@ def test_start_with_the_provider_down_says_single_sign_on_is_unavailable(
 ) -> None:
     fake.down = True
 
-    response = client.get("/oidc/start", follow_redirects=False)
+    response = client.get(START, follow_redirects=False)
 
     assert response.status_code == 503
     assert "unavailable" in response.text
@@ -232,18 +254,18 @@ def test_start_with_the_provider_down_says_single_sign_on_is_unavailable(
 def test_start_answers_404_when_single_sign_on_is_off(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
     app = _app(tmp_path, fake, now, password=PASSWORD, oidc=None)
     with TestClient(app, base_url=BASE) as c:
-        assert c.get("/oidc/start", follow_redirects=False).status_code == 404
+        assert c.get(BARE_START, follow_redirects=False).status_code == 404
         assert c.get("/oidc/callback", follow_redirects=False).status_code == 404
 
 
 def test_the_provider_name_does_not_change_the_flow(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
     app = _app(tmp_path, fake, now, oidc=replace(SETTINGS, provider_name="Authentik"))
     with TestClient(app, base_url=BASE) as c:
-        assert c.get("/oidc/start", follow_redirects=False).status_code == 303
+        assert c.get(START, follow_redirects=False).status_code == 303
 
 
 def test_start_is_fetched_from_the_issuer(client: TestClient, fake: FakeProvider) -> None:
-    client.get("/oidc/start", follow_redirects=False)
+    client.get(START, follow_redirects=False)
 
     assert {r.url.host for r in fake.requests} == {urllib.parse.urlsplit(ISSUER).hostname}
 
@@ -256,7 +278,7 @@ STARTED_ELSEWHERE = "started in another browser"
 
 def _flow(app: Any, client: TestClient) -> dict[str, str]:
     """Start a sign-in in `client`, whose jar then holds the transaction cookie."""
-    return _transaction(app, client.get("/oidc/start", follow_redirects=False))
+    return _transaction(app, client.get(START, follow_redirects=False))
 
 
 def _id_token(fake: FakeProvider, flow: dict[str, str], now: Now, **changes: object) -> None:
@@ -711,7 +733,7 @@ def test_the_code_in_a_callback_access_line_is_redacted(capsys: pytest.CaptureFi
 
 # ---------------------------------------------------------------- the login page
 
-SSO_LINK = f'<a href="{PUBLIC_URL}/oidc/start"'
+SSO_LINK = f'<a href="{PUBLIC_URL}/oidc/start?h=1"'
 
 
 def test_with_password_login_off_the_form_is_hidden_and_the_link_shown(client: TestClient) -> None:
@@ -781,7 +803,7 @@ def test_with_the_provider_down_the_login_page_says_unavailable_without_fetching
     client: TestClient, fake: FakeProvider
 ) -> None:
     fake.down = True
-    client.get("/oidc/start", follow_redirects=False)
+    client.get(START, follow_redirects=False)
     asked = len(fake.requests)
 
     page = client.get("/login").text
@@ -803,7 +825,7 @@ def test_a_refused_callback_shows_no_nav(client: TestClient) -> None:
 
 def test_the_proxy_host_page_shows_no_nav(app: Any) -> None:
     with TestClient(app, base_url="https://testserver") as other:
-        _anonymous(other.get("/oidc/start?h=1").text)
+        _anonymous(other.get(START).text)
 
 
 def test_the_login_page_shows_no_nav(client: TestClient) -> None:

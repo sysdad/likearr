@@ -47,12 +47,14 @@ __all__ = [
     "ProviderMetadata",
     "ProviderUnavailable",
     "UnknownKeyId",
+    "at_public_host",
     "authorize_url",
     "build_key_set",
     "code_challenge",
     "discovery_url",
     "exchange",
     "parse_discovery",
+    "public_host",
     "validate_id_token",
 ]
 
@@ -121,6 +123,36 @@ class ProviderMetadata:
     without an ``iss`` parameter is refused."""
     scopes_supported: tuple[str, ...] = ()
     """``scopes_supported``: the strings in it, in order."""
+
+
+_DNS_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+
+
+def public_host(public_url: str) -> str | None:
+    """`public_url`'s host name, lower-cased, when it is a plain ``https://host[:port]`` that the
+    start check (`at_public_host`) can match: no user info, no trailing dot, no IPv6 literal, and
+    a host name of letters, digits, dots and hyphens. Otherwise ``None``."""
+    try:
+        parts = urllib.parse.urlsplit(public_url)
+        port = parts.port
+    except ValueError:
+        return None
+    name = parts.hostname or ""
+    plain_netloc = parts.netloc.lower() in {name, f"{name}:{port}"}
+    if parts.scheme != "https" or not _DNS_NAME.fullmatch(name) or not plain_netloc:
+        return None
+    return name
+
+
+def at_public_host(host_header: str, public_url: str) -> bool:
+    """Whether a request's Host header names `public_url`'s host. Ports are not compared: the
+    proxy may listen on another, and a ``__Host-`` cookie is sent to every port of its host."""
+    want = public_host(public_url)
+    try:
+        asked = urllib.parse.urlsplit(f"//{host_header}").hostname
+    except ValueError:
+        return False
+    return want is not None and asked == want
 
 
 def discovery_url(issuer: str) -> str:
