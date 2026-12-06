@@ -141,7 +141,7 @@ class OidcSettings:
         return cls(
             issuer=issuer,
             client_id=env[OIDC_CLIENT_ID_ENV].strip(),
-            client_secret=env[OIDC_CLIENT_SECRET_ENV],
+            client_secret=env[OIDC_CLIENT_SECRET_ENV].strip(),
             allowed_groups=groups,
             provider_name=name,
         )

@@ -64,13 +64,13 @@ def test_all_four_set_parse() -> None:
     )
 
 
-def test_issuer_and_client_id_are_stripped_and_the_secret_is_kept_as_given() -> None:
+def test_issuer_client_id_and_secret_are_stripped() -> None:
     settings = OidcSettings.from_env(
         _env(
             **{
                 OIDC_ISSUER_ENV: f"  {ISSUER} ",
                 OIDC_CLIENT_ID_ENV: " likearr ",
-                OIDC_CLIENT_SECRET_ENV: f"{SECRET} ",
+                OIDC_CLIENT_SECRET_ENV: f" {SECRET}\n",
             }
         )
     )
@@ -78,7 +78,7 @@ def test_issuer_and_client_id_are_stripped_and_the_secret_is_kept_as_given() -> 
     assert settings is not None
     assert settings.issuer == ISSUER
     assert settings.client_id == "likearr"
-    assert settings.client_secret == f"{SECRET} "
+    assert settings.client_secret == SECRET
 
 
 def test_the_issuer_keeps_its_trailing_slash_exactly() -> None:
