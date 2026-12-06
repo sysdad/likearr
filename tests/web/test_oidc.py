@@ -16,6 +16,7 @@ import httpx
 import pytest
 from joserfc import jws, jwt
 from joserfc.jwk import ECKey, OctKey, RSAKey
+from joserfc.jws import JWSRegistry
 
 from likearr.config import OidcSettings
 from likearr.web.oidc import (
@@ -776,6 +777,32 @@ def test_a_payload_that_is_not_an_object_is_refused() -> None:
     token = jws.serialize_compact({"alg": "RS256", "kid": "rsa-1"}, b"[1, 2]", RSA_KEY, algorithms=["RS256"])
 
     _refused(token, "id_token")
+
+
+def _sign_with_header(header: dict[str, Any], claims: dict[str, Any]) -> str:
+    """An RS256 token signed with `RSA_KEY` under exactly `header`, whatever it holds."""
+    signing_input = _b64(json.dumps(header).encode()) + b"." + _b64(json.dumps(claims).encode())
+    signature = JWSRegistry.algorithms["RS256"].sign(signing_input, RSA_KEY)
+    return (signing_input + b"." + _b64(signature)).decode()
+
+
+def test_a_header_with_an_unregistered_parameter_is_accepted() -> None:
+    token = _sign_with_header({"alg": "RS256", "kid": "rsa-1", "typ": "JWT", "ver": "1.0"}, _claims())
+
+    assert _validate(token)["sub"] == "subject-1"
+
+
+def test_a_header_with_a_certificate_chain_is_accepted() -> None:
+    x5c = [base64.b64encode(bytes(1500)).decode()]
+    token = _sign_with_header({"alg": "RS256", "kid": "rsa-1", "x5c": x5c}, _claims())
+
+    assert _validate(token)["sub"] == "subject-1"
+
+
+def test_a_critical_header_parameter_likearr_does_not_know_is_refused() -> None:
+    token = _sign_with_header({"alg": "RS256", "kid": "rsa-1", "crit": ["ext"], "ext": 1}, _claims())
+
+    _refused(token, "signature")
 
 
 # ---------------------------------------------------------------- the provider, end to end

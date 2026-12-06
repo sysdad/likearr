@@ -313,6 +313,18 @@ def _pick_key(keys: Sequence[Key], kid: object, alg: str) -> Key:
     return key
 
 
+MAX_HEADER_BYTES = 8192
+"""The largest ID token header accepted, base64url-encoded: room for an ``x5c`` certificate chain."""
+
+
+def _registry(algorithms: Sequence[str]) -> jws.JWSRegistry:
+    """Header parameters outside the JWS registry are allowed (providers add their own), but one
+    named in ``crit`` is still refused."""
+    registry = jws.JWSRegistry(algorithms=list(algorithms), strict_check_header=False)
+    registry.max_header_length = MAX_HEADER_BYTES
+    return registry
+
+
 def validate_id_token(
     id_token: str,
     *,
@@ -335,7 +347,7 @@ def validate_id_token(
         OidcError: any other check failed; `check` names it.
     """
     try:
-        token = jws.extract_compact(id_token.encode("ascii"))
+        token = jws.extract_compact(id_token.encode("ascii"), registry=_registry(SIGNING_ALGORITHMS))
         header = token.headers()
     except (JoseError, ValueError, TypeError, UnicodeError):
         raise OidcError("id_token", "the provider's ID token is malformed") from None
@@ -348,7 +360,7 @@ def validate_id_token(
         raise OidcError("algorithm", "the ID token is signed with an algorithm likearr does not accept")
     key = _pick_key(keys, header.get("kid"), alg)
     try:
-        verified = jws.validate_compact(token, key, algorithms=[alg])
+        verified = jws.validate_compact(token, key, registry=_registry([alg]))
     except JoseError:
         verified = False
     if not verified:
