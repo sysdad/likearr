@@ -27,7 +27,6 @@ import os
 import re
 import secrets
 import threading
-import urllib.parse
 from collections.abc import AsyncIterator, Container, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -81,6 +80,7 @@ from likearr.web.context import (
 )
 from likearr.web.helpers import _first_applied, _read_plan, unwritable_message
 from likearr.web.jobs import JobMeta, JobRefused, JobState, last_json_object
+from likearr.web.oidc import public_host as oidc_public_host
 from likearr.web.plans import (
     EXPIRE_AFTER,
     run_change_sections,
@@ -1221,7 +1221,8 @@ def _check_sign_in(settings: WebSettings, config: Config, hosts: Sequence[str], 
         ValueError: `settings` breaks the invariant `start` already guarantees: a password is
             ``None`` or 16+ characters, and with no password single sign-on is on.
         ConfigError: single sign-on is on but `[ui] public_url`, which its redirect URI is built
-            from, is empty or names a host likearr does not answer to.
+            from, is empty, is not a plain ``https://host[:port]`` (`oidc.public_host`), or names
+            a host likearr does not answer to.
     """
     password, oidc = settings.password, settings.oidc
     if (password is not None and len(password) < UI_PASSWORD_MIN_LENGTH) or (password is None and oidc is None):
@@ -1232,7 +1233,12 @@ def _check_sign_in(settings: WebSettings, config: Config, hosts: Sequence[str], 
                 f"single sign-on needs [ui] public_url, the https address people reach likearr at: add a "
                 f"public_url line under [ui] in {settings.config_path} by hand, then restart likearr"
             )
-        public_host = urllib.parse.urlsplit(config.ui.public_url).hostname or ""
+        public_host = oidc_public_host(config.ui.public_url)
+        if public_host is None:
+            raise ConfigError(
+                "single sign-on needs a plain host name in [ui] public_url: https://host or "
+                "https://host:port, with no user name, trailing dot or IPv6 address"
+            )
         if not host_allowed(public_host, hosts, any_ipv4=any_ipv4):
             raise ConfigError(
                 f"single sign-on needs likearr to answer to [ui] public_url's host: add that host to "

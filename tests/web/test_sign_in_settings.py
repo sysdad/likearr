@@ -62,6 +62,41 @@ def test_single_sign_on_needs_the_public_url_host_to_be_answered_to(
     assert "likearr.example.org" not in message
 
 
+@pytest.mark.parametrize(
+    "public_url",
+    [
+        "https://likearr.example.org.",
+        "https://user@likearr.example.org",
+        "https://user:pass@likearr.example.org",
+        "https://likearr_ui.example.org",
+        "https://[2001:db8::1]",
+        "https://[2001:db8::1]:8443",
+    ],
+)
+def test_single_sign_on_needs_a_plain_public_url_host_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, public_url: str
+) -> None:
+    monkeypatch.setenv("LIKEARR_ALLOWED_HOSTS", "likearr.example.org,likearr_ui.example.org")
+    path = _config(tmp_path, public_url=public_url)
+
+    with pytest.raises(ConfigError) as caught:
+        create_app(WebSettings(config_path=path, password=None, oidc=OIDC))
+
+    message = str(caught.value)
+    assert "[ui] public_url" in message
+    assert "plain host name" in message
+    assert "pass" not in message
+
+
+@pytest.mark.parametrize("public_url", ["https://likearr.example.org:8443", "https://Likearr.Example.org"])
+def test_a_port_or_capitals_in_the_public_url_are_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, public_url: str
+) -> None:
+    monkeypatch.setenv("LIKEARR_ALLOWED_HOSTS", "likearr.example.org")
+
+    create_app(WebSettings(config_path=_config(tmp_path, public_url=public_url), password=None, oidc=OIDC))
+
+
 def test_with_allowed_hosts_unset_a_public_url_host_name_is_not_answered_to(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
