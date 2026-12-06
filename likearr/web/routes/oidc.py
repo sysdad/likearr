@@ -96,6 +96,7 @@ async def oidc_start(request: Request) -> Response:
         state=state,
         nonce=nonce,
         code_verifier=verifier,
+        groups=provider.settings.allowed_groups is not None,
     )
     response = RedirectResponse(url, status_code=303)
     _set_transaction(web, response, {"state": state, "nonce": nonce, "verifier": verifier})

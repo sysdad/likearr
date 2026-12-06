@@ -977,6 +977,33 @@ def test_the_authorize_url_carries_every_parameter_and_s256() -> None:
     assert VERIFIER not in url
 
 
+@pytest.mark.parametrize(
+    ("scopes", "groups", "expected"),
+    [
+        (["openid", "profile", "groups"], True, "openid profile groups"),
+        (["openid", "profile"], True, "openid profile"),
+        ("groups", True, "openid profile"),
+        (["openid", "profile", "groups"], False, "openid profile"),
+    ],
+)
+def test_the_groups_scope_is_asked_for_only_when_wanted_and_offered(
+    scopes: object, groups: bool, expected: str
+) -> None:
+    metadata = parse_discovery({**DISCOVERY, "scopes_supported": scopes}, ISSUER)
+
+    url = authorize_url(
+        metadata,
+        client_id=CLIENT_ID,
+        redirect_uri=REDIRECT_URI,
+        state="s",
+        nonce="n",
+        code_verifier=VERIFIER,
+        groups=groups,
+    )
+
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["scope"] == [expected]
+
+
 def test_the_authorize_url_keeps_a_query_the_endpoint_already_has() -> None:
     metadata = parse_discovery(
         {**DISCOVERY, "authorization_endpoint": "https://auth.example.com/authorize?tenant=a"}, ISSUER

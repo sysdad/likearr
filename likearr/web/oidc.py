@@ -119,6 +119,8 @@ class ProviderMetadata:
     iss_parameter_supported: bool
     """``authorization_response_iss_parameter_supported`` (RFC 9207): when true, a callback
     without an ``iss`` parameter is refused."""
+    scopes_supported: tuple[str, ...] = ()
+    """``scopes_supported``: the strings in it, in order."""
 
 
 def discovery_url(issuer: str) -> str:
@@ -188,6 +190,7 @@ def parse_discovery(document: object, issuer: str) -> ProviderMetadata:
         jwks_uri=document["jwks_uri"],
         signing_algorithms=algorithms,
         iss_parameter_supported=document.get("authorization_response_iss_parameter_supported") is True,
+        scopes_supported=tuple(_strings(document.get("scopes_supported"))),
     )
 
 
@@ -223,17 +226,28 @@ def code_challenge(code_verifier: str) -> str:
 
 
 def authorize_url(
-    metadata: ProviderMetadata, *, client_id: str, redirect_uri: str, state: str, nonce: str, code_verifier: str
+    metadata: ProviderMetadata,
+    *,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    nonce: str,
+    code_verifier: str,
+    groups: bool = False,
 ) -> str:
     """Where to send the browser to sign in: the authorization code flow with PKCE ``S256``, the
     method always named (some providers assume ``plain`` without it), and the default
-    ``response_mode``. A query the endpoint already has is kept."""
+    ``response_mode``. A query the endpoint already has is kept.
+
+    With `groups` (a group list is configured), the ``groups`` scope is asked for too when the
+    provider lists it in ``scopes_supported``."""
+    scope = f"{SCOPE} groups" if groups and "groups" in metadata.scopes_supported else SCOPE
     params = urllib.parse.urlencode(
         {
             "response_type": "code",
             "client_id": client_id,
             "redirect_uri": redirect_uri,
-            "scope": SCOPE,
+            "scope": scope,
             "state": state,
             "nonce": nonce,
             "code_challenge": code_challenge(code_verifier),

@@ -36,6 +36,7 @@ BASE = PUBLIC_URL
 COOKIE = "__Host-likearr_oidc"
 SESSION = "likearr_session"
 SESSION_SECRET = "session-secret-for-tests"
+ANY_GROUP = replace(SETTINGS, allowed_groups=None)
 
 
 class Now:
@@ -143,6 +144,18 @@ def test_start_redirects_to_the_provider_with_every_parameter_and_s256(app: Any,
         "code_challenge_method": "S256",
     }
     assert "response_mode" not in params
+
+
+@pytest.mark.parametrize(("oidc", "expected"), [(SETTINGS, "openid profile groups"), (ANY_GROUP, "openid profile")])
+def test_start_asks_for_groups_when_a_group_list_is_set_and_the_provider_offers_it(
+    tmp_path: Path, fake: FakeProvider, now: Now, oidc: OidcSettings, expected: str
+) -> None:
+    fake.discovery["scopes_supported"] = ["openid", "profile", "groups"]
+    with TestClient(_app(tmp_path, fake, now, oidc=oidc), base_url=BASE) as client:
+        response = client.get("/oidc/start?h=1", follow_redirects=False)
+
+    params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(response.headers["location"]).query))
+    assert params["scope"] == expected
 
 
 def test_start_mints_fresh_random_values_each_time(app: Any, client: TestClient) -> None:
