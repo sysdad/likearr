@@ -459,8 +459,9 @@ def _unavailable(exc: Exception, check: str, what: str) -> ProviderUnavailable:
 class OidcProvider:
     """One configured provider: its discovery document and signing keys, cached.
 
-    Safe to share between threads. A refresh is single-flight: one thread fetches while the others
-    wait for its answer. Its methods block, so callers run them in a worker thread.
+    Safe to share between threads. A refresh is single-flight: one thread fetches. While something
+    is held, the others get it at once; with nothing held, they wait for the fetch. Its methods
+    block, so callers run them in a worker thread.
     """
 
     def __init__(
@@ -501,34 +502,49 @@ class OidcProvider:
         Raises:
             ProviderUnavailable: no usable document is held and none could be fetched.
         """
-        with self._lock:
+        held = self._metadata
+        if held is not None:
             now = self._clock()
-            if self._metadata is not None and now - self._fetched_at < DISCOVERY_TTL_S:
+            if now - self._fetched_at < DISCOVERY_TTL_S or now < self._retry_at:
+                return held
+            if not self._lock.acquire(blocking=False):
+                return held  # another thread is refreshing it
+        else:
+            self._lock.acquire()
+        try:
+            return self._metadata_locked()
+        finally:
+            self._lock.release()
+
+    def _metadata_locked(self) -> ProviderMetadata:
+        """`metadata`, with `_lock` held."""
+        now = self._clock()
+        if self._metadata is not None and now - self._fetched_at < DISCOVERY_TTL_S:
+            return self._metadata
+        if now < self._retry_at:
+            if self._metadata is not None:
                 return self._metadata
-            if now < self._retry_at:
-                if self._metadata is not None:
-                    return self._metadata
-                assert self._failure is not None
-                raise ProviderUnavailable(self._failure.check, str(self._failure))
-            try:
-                document = _get_json(
-                    discovery_url(self.settings.issuer),
-                    issuer=self.settings.issuer,
-                    transport=self._transport,
-                    check="discovery",
-                    what="discovery document",
-                )
-                metadata = parse_discovery(document, self.settings.issuer)
-            except Exception as exc:  # anything unexpected is a failed fetch, cached like one
-                failure = _unavailable(exc, "discovery", "discovery document")
-                self._retry_at = now + FAILURE_RETRY_S
-                self._failure = failure
-                log.warning("single sign-on is unavailable: %s", failure)
-                if self._metadata is not None:
-                    return self._metadata
-                raise failure from None
-            self._metadata, self._fetched_at, self._failure = metadata, now, None
-            return metadata
+            assert self._failure is not None
+            raise ProviderUnavailable(self._failure.check, str(self._failure))
+        try:
+            document = _get_json(
+                discovery_url(self.settings.issuer),
+                issuer=self.settings.issuer,
+                transport=self._transport,
+                check="discovery",
+                what="discovery document",
+            )
+            metadata = parse_discovery(document, self.settings.issuer)
+        except Exception as exc:  # anything unexpected is a failed fetch, cached like one
+            failure = _unavailable(exc, "discovery", "discovery document")
+            self._retry_at = now + FAILURE_RETRY_S
+            self._failure = failure
+            log.warning("single sign-on is unavailable: %s", failure)
+            if self._metadata is not None:
+                return self._metadata
+            raise failure from None
+        self._metadata, self._fetched_at, self._failure = metadata, now, None
+        return metadata
 
     def keys(self, *, unknown_kid: bool = False) -> tuple[Key, ...]:
         """The provider's signature keys (`build_key_set`), fetched when none are held or they are
@@ -541,41 +557,61 @@ class OidcProvider:
         Raises:
             ProviderUnavailable: no keys are held and none could be fetched.
         """
-        with self._keys_lock:
+        held = self._keys
+        if held is not None:
             now = self._clock()
-            if self._keys is not None:
-                if unknown_kid:
-                    if now - self._keys_tried_at < JWKS_REFETCH_COOLDOWN_S:
-                        return self._keys
-                elif now - self._keys_at < JWKS_TTL_S or now < self._keys_retry_at:
+            if unknown_kid:
+                if now - self._keys_tried_at < JWKS_REFETCH_COOLDOWN_S:
+                    return held
+                self._keys_lock.acquire()  # a token named a new key: wait for the refetch
+            else:
+                if now - self._keys_at < JWKS_TTL_S or now < self._keys_retry_at:
+                    return held
+                if not self._keys_lock.acquire(blocking=False):
+                    return held  # another thread is refreshing them
+        else:
+            self._keys_lock.acquire()
+        try:
+            return self._keys_locked(unknown_kid=unknown_kid)
+        finally:
+            self._keys_lock.release()
+
+    def _keys_locked(self, *, unknown_kid: bool) -> tuple[Key, ...]:
+        """`keys`, with `_keys_lock` held."""
+        now = self._clock()
+        if self._keys is not None:
+            if unknown_kid:
+                if now - self._keys_tried_at < JWKS_REFETCH_COOLDOWN_S:
                     return self._keys
-            elif now < self._keys_retry_at:
-                assert self._keys_failure is not None
-                raise ProviderUnavailable(self._keys_failure.check, str(self._keys_failure))
-            self._keys_tried_at = now
-            try:
-                document = _get_json(
-                    self.metadata().jwks_uri,
-                    issuer=self.settings.issuer,
-                    transport=self._transport,
-                    check="jwks",
-                    what="signing keys",
+            elif now - self._keys_at < JWKS_TTL_S or now < self._keys_retry_at:
+                return self._keys
+        elif now < self._keys_retry_at:
+            assert self._keys_failure is not None
+            raise ProviderUnavailable(self._keys_failure.check, str(self._keys_failure))
+        try:
+            document = _get_json(
+                self.metadata().jwks_uri,
+                issuer=self.settings.issuer,
+                transport=self._transport,
+                check="jwks",
+                what="signing keys",
+            )
+            keys = build_key_set(document)
+            if not keys:
+                raise ProviderUnavailable(
+                    "jwks", f"the provider publishes no signing key likearr can use: {_NO_SIGNING_KEY}"
                 )
-                keys = build_key_set(document)
-                if not keys:
-                    raise ProviderUnavailable(
-                        "jwks", f"the provider publishes no signing key likearr can use: {_NO_SIGNING_KEY}"
-                    )
-            except Exception as exc:  # anything unexpected is a failed fetch, cached like one
-                failure = _unavailable(exc, "jwks", "signing keys")
-                self._keys_retry_at = now + FAILURE_RETRY_S
-                self._keys_failure = failure
-                log.warning("single sign-on is unavailable: %s", failure)
-                if self._keys is not None:
-                    return self._keys
-                raise failure from None
-            self._keys, self._keys_at, self._keys_failure = keys, now, None
-            return keys
+        except Exception as exc:  # anything unexpected is a failed fetch, cached like one
+            failure = _unavailable(exc, "jwks", "signing keys")
+            self._keys_tried_at = now
+            self._keys_retry_at = now + FAILURE_RETRY_S
+            self._keys_failure = failure
+            log.warning("single sign-on is unavailable: %s", failure)
+            if self._keys is not None:
+                return self._keys
+            raise failure from None
+        self._keys, self._keys_at, self._keys_tried_at, self._keys_failure = keys, now, now, None
+        return keys
 
     def validate_id_token(self, id_token: str, *, nonce: str, now: int) -> dict[str, Any]:
         """`validate_id_token` against this provider's keys. A token naming a key not held fetches

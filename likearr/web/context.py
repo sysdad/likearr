@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import anyio
 import httpx
 from itsdangerous import URLSafeTimedSerializer
 from starlette.requests import Request
@@ -63,6 +64,9 @@ RefreshArtist and can run past ten. Keep the two in step."""
 
 SHUTDOWN_MARGIN_S = 2 * 60
 """Left of the grace period for uvicorn's own shutdown once the apply has finished."""
+
+OIDC_THREADS = 4
+"""The most worker threads single sign-on's provider calls hold at once (`_Web.oidc_limiter`)."""
 
 
 @dataclass(slots=True)
@@ -180,9 +184,18 @@ class _Web:
         self.oidc_redirect_uri: str | None = None
         """``<[ui] public_url>/oidc/callback`` when single sign-on is on, set once by `create_app`:
         the authorize and token requests send this same value even if the file changes meanwhile."""
+        self._oidc_limiter: anyio.CapacityLimiter | None = None
         self.oidc_cookie = URLSafeTimedSerializer(secrets.token_urlsafe(32), salt="likearr-oidc-transaction")
         """Signs single sign-on's transaction cookie (`routes.oidc`). Its key is made here, so a
         restart ends every sign-in still in progress, as it ends every session."""
+
+    def oidc_limiter(self) -> anyio.CapacityLimiter:
+        """The worker threads single sign-on's calls to the provider may take, at most
+        `OIDC_THREADS`, so a slow provider never takes the whole shared pool. Made on first use,
+        inside the event loop."""
+        if self._oidc_limiter is None:
+            self._oidc_limiter = anyio.CapacityLimiter(OIDC_THREADS)
+        return self._oidc_limiter
 
     def _cache_playlist_names(self, job_dir: Path) -> Mapping[str, str]:
         """A playlists job's finish hook: merge its answer into the names file. Runs only for a job

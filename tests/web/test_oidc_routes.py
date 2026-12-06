@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 from starlette.testclient import TestClient
@@ -25,6 +26,7 @@ from starlette.testclient import TestClient
 from likearr.config import OidcSettings
 from likearr.logging_setup import setup_logging
 from likearr.web.app import WebSettings, create_app
+from likearr.web.context import OIDC_THREADS
 from likearr.web.oidc import OidcProvider, code_challenge
 from tests.web.app_support import CONFIG, NOW, PASSWORD
 from tests.web.test_oidc import CLIENT_ID, DISCOVERY, DROP, ISSUER, SETTINGS, FakeProvider, _claims, _sign
@@ -536,6 +538,26 @@ def test_a_provider_unreachable_for_discovery_at_the_callback_is_unavailable(
     fake.down = True
 
     assert "unavailable" in _refused(_callback(client, flow), 503)
+
+
+def test_provider_calls_run_under_the_apps_own_thread_limiter(
+    app: Any, client: TestClient, fake: FakeProvider, now: Now, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = anyio.to_thread.run_sync
+    limiters: list[object] = []
+
+    async def run_sync(func: Any, *args: Any, **kwargs: Any) -> Any:
+        if func.__module__.startswith("likearr.web") and "oidc" in func.__qualname__ + func.__module__:
+            limiters.append(kwargs.get("limiter"))
+        return await real(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", run_sync)
+    _sign_in(app, client, fake, now)
+
+    assert len(limiters) == 3
+    assert all(isinstance(limiter, anyio.CapacityLimiter) for limiter in limiters)
+    assert len({id(limiter) for limiter in limiters}) == 1
+    assert limiters[0].total_tokens == OIDC_THREADS  # type: ignore[union-attr]
 
 
 def test_an_unexpected_error_at_the_callback_renders_the_failure_page(

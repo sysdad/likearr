@@ -10,6 +10,7 @@ import json
 import logging
 import threading
 import urllib.parse
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -91,9 +92,11 @@ class FakeProvider:
         self.down = False
         self.requests: list[httpx.Request] = []
         self.gate: threading.Event | None = None
+        self.entered = threading.Event()
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        self.entered.set()
         if self.gate is not None:
             assert self.gate.wait(5), "the test never opened the gate"
         if self.down:
@@ -342,6 +345,56 @@ def test_a_refresh_is_single_flight(provider: OidcProvider, fake: FakeProvider) 
 
     assert len(results) == 4
     assert fake.count(DISCOVERY_PATH) == 1
+
+
+def _returns_at_once(call: Callable[[], object]) -> object:
+    """`call`'s answer, which must come back within a second."""
+    results: list[object] = []
+    thread = threading.Thread(target=lambda: results.append(call()))
+    thread.start()
+    thread.join(1)
+    assert results, "the call waited on the refresh in progress"
+    return results[0]
+
+
+def _refreshing(fake: FakeProvider, call: Callable[[], object]) -> threading.Thread:
+    """`call` started on a thread and held inside its fetch until `fake.gate` opens."""
+    fake.gate = threading.Event()
+    fake.entered.clear()
+    thread = threading.Thread(target=call)
+    thread.start()
+    assert fake.entered.wait(5)
+    return thread
+
+
+def test_a_held_document_is_returned_while_another_thread_refreshes_it(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    first = provider.metadata()
+    clock.t += DISCOVERY_TTL_S
+    refresher = _refreshing(fake, provider.metadata)
+
+    assert _returns_at_once(provider.metadata) is first
+
+    assert fake.gate is not None
+    fake.gate.set()
+    refresher.join(5)
+    assert fake.count(DISCOVERY_PATH) == 2
+
+
+def test_held_keys_are_returned_while_another_thread_refreshes_them(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    first = provider.keys()
+    clock.t += JWKS_TTL_S
+    refresher = _refreshing(fake, provider.keys)
+
+    assert _returns_at_once(provider.keys) is first
+
+    assert fake.gate is not None
+    fake.gate.set()
+    refresher.join(5)
+    assert fake.count(JWKS_PATH) == 2
 
 
 def test_warm_up_fetches_and_never_raises(provider: OidcProvider, fake: FakeProvider) -> None:

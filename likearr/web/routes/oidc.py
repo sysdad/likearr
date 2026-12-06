@@ -83,7 +83,7 @@ async def oidc_start(request: Request) -> Response:
             return web.render_login(request, PROXY_HOST, status_code=400)
         return _no_store(RedirectResponse(f"{web.oidc_public_url}/oidc/start?h=1", status_code=303))
     try:
-        metadata = await anyio.to_thread.run_sync(provider.metadata)
+        metadata = await anyio.to_thread.run_sync(provider.metadata, limiter=web.oidc_limiter())
     except ProviderUnavailable:
         return web.render_login(request, UNAVAILABLE, status_code=503)
     state = secrets.token_urlsafe(32)
@@ -184,7 +184,7 @@ async def _checked_claims(web: _Web, request: Request) -> dict[str, Any]:
         named = f" ({code})" if _ERROR_CODE.fullmatch(code) else ""
         raise _Refused("provider error", f"The provider did not sign you in{named}.", 403)
     try:
-        metadata = await anyio.to_thread.run_sync(provider.metadata)
+        metadata = await anyio.to_thread.run_sync(provider.metadata, limiter=web.oidc_limiter())
     except ProviderUnavailable:
         raise _Refused("discovery", UNAVAILABLE, 503) from None
     if "iss" in params:
@@ -203,7 +203,7 @@ async def _checked_claims(web: _Web, request: Request) -> dict[str, Any]:
         return provider.validate_id_token(id_token, nonce=nonce, now=now)
 
     try:
-        claims = await anyio.to_thread.run_sync(exchange_and_validate)
+        claims = await anyio.to_thread.run_sync(exchange_and_validate, limiter=web.oidc_limiter())
     except ProviderUnavailable:
         raise _Refused("discovery", UNAVAILABLE, 503) from None
     except OidcError as exc:
