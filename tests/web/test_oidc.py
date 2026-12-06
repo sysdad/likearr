@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from joserfc import jws, jwt
-from joserfc.jwk import ECKey, OctKey, RSAKey
+from joserfc.jwk import ECKey, OctKey, OKPKey, RSAKey
 from joserfc.jws import JWSRegistry
 
 from likearr.config import OidcSettings
@@ -727,6 +727,17 @@ def _refused(token: str, check: str, **kwargs: Any) -> str:
     assert token not in message
     assert "\n" not in message
     return message
+
+
+@pytest.mark.filterwarnings("ignore:EdDSA is deprecated")
+@pytest.mark.parametrize("alg", ["EdDSA", "Ed25519"])
+def test_an_ed25519_token_is_accepted(alg: str) -> None:
+    key = OKPKey.generate_key("Ed25519", parameters={"kid": "okp-1"})
+    metadata = parse_discovery({**DISCOVERY, "id_token_signing_alg_values_supported": [alg]}, ISSUER)
+    keys = build_key_set({"keys": [key.as_dict(private=False)]})
+    token = jwt.encode({"alg": alg, "kid": "okp-1"}, _claims(), key, algorithms=[alg])
+
+    assert _validate(token, keys=keys, metadata=metadata)["sub"] == "subject-1"
 
 
 @pytest.mark.parametrize(("key", "alg"), [(RSA_KEY, "RS256"), (EC_KEY, "ES256")])

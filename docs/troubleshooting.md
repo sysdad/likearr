@@ -28,10 +28,11 @@ A "Nothing was saved" page names the folder it couldn't write; the fix is the sa
 `docker compose logs likearr` names the problem. The common ones:
 
 - **`LIKEARR_UI_PASSWORD`** is missing or shorter than 16 characters. To sign in with single sign-on
-  only, set `LIKEARR_UI_PASSWORD_LOGIN=off` instead.
+  only, set `LIKEARR_UI_PASSWORD_LOGIN=off` and remove `LIKEARR_UI_PASSWORD`.
 - **Single sign-on settings.** The message names the `LIKEARR_OIDC_` variable to fix, or says
-  `[ui] public_url` is empty. With single sign-on set up, `public_url` must hold the address you
-  reach likearr at: add it to `config.toml` by hand.
+  `[ui] public_url` is empty or not a plain host name. With single sign-on set up, `public_url` must
+  hold the address you reach likearr at, as `https://host` or `https://host:port`: add it to
+  `config.toml` by hand.
 - **A setting in `config.toml`** is misspelt, quoted when it should be a number, or out of range.
   The message names the key and suggests the right one.
 - **`[lidarr] url`, `[ui] allowed_hosts` or `[musicbrainz] contact`** is in `config.toml`. Remove it
@@ -50,6 +51,9 @@ The login page and `docker compose logs likearr` say why a sign-in failed.
   `/.well-known/openid-configuration` address. In Authentik, keep the provider's issuer mode on
   "Each provider has a different issuer".
 - **"signed with a shared secret"** (HS256): select a signing key in the provider.
+- **"refused the sign-in code" with `(invalid_client)`** on Authentik: versions before
+  2026.2.2 refuse the client credentials likearr sends. Update Authentik. Otherwise, check
+  `LIKEARR_OIDC_CLIENT_ID` and `LIKEARR_OIDC_CLIENT_SECRET` against the provider's page.
 - **The provider shows a redirect URI error.** Its redirect URI must be exactly
   `<[ui] public_url>/oidc/callback`, for example `https://likearr.example.com/oidc/callback`.
 - **"no groups claim"**: the ID token has no `groups` list. In Authentik, keep "Include claims in

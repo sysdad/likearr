@@ -327,6 +327,9 @@ well as the password. It needs likearr behind an https reverse proxy (see
 
 ### In Authentik
 
+Authentik 2026.2.2 or later is needed: earlier versions refuse the way likearr sends the client
+credentials.
+
 1. **Applications -> Providers -> Create -> OAuth2/OpenID Provider.**
    - Client type: **Confidential**.
    - Redirect URIs: one **Strict** entry, `https://likearr.example.com/oidc/callback`.
@@ -342,9 +345,18 @@ well as the password. It needs likearr behind an https reverse proxy (see
    provider's page. The issuer looks like `https://auth.example.com/application/o/likearr/`, trailing
    slash included.
 
-Other providers work if they offer the authorization code flow with PKCE (S256), sign ID tokens
-with an RSA, EC or Ed25519 key, and accept a client secret sent as HTTP Basic auth. To limit
-sign-in to groups, the ID token must carry a `groups` claim that is a list of names.
+Other providers work if they:
+
+- offer the authorization code flow with PKCE, listing `S256` in `code_challenge_methods_supported`
+  in their discovery document;
+- serve the token endpoint and the signing keys (`jwks_uri`) on the issuer's own origin (same
+  scheme, host and port);
+- sign ID tokens with RS256, PS256, ES256, ES384, or EdDSA / Ed25519;
+- accept a client secret sent as HTTP Basic auth.
+
+To limit sign-in to groups, the ID token must carry a `groups` claim that is a list of names. If
+the provider lists a `groups` scope, likearr asks for it whenever `LIKEARR_OIDC_ALLOWED_GROUPS` is
+not `*`.
 
 ### In likearr
 
@@ -355,6 +367,11 @@ host name to `LIKEARR_ALLOWED_HOSTS`:
 [ui]
 public_url = "https://likearr.example.com"
 ```
+
+`public_url` must be `https://` with a plain host name, and a port if the proxy uses one. Setting
+it also switches Connect Spotify to sending you straight back: register
+`<public_url>/spotify/callback` in the Spotify app too (see
+[Create the app](spotify.md#create-the-app), step 3).
 
 Then add to `.env`:
 

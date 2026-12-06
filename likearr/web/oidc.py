@@ -82,7 +82,7 @@ SCOPE = "openid profile"
 _KEY_TYPES = frozenset({"RSA", "EC", "OKP"})
 _PRIVATE_MEMBERS = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
 
-SIGNING_ALGORITHMS = ("RS256", "PS256", "ES256", "ES384", "EdDSA")
+SIGNING_ALGORITHMS = ("RS256", "PS256", "ES256", "ES384", "EdDSA", "Ed25519")
 """The ID token signature algorithms likearr accepts: asymmetric only, never ``none`` or ``HS*``."""
 
 
