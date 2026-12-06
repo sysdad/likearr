@@ -535,7 +535,8 @@ class OidcProvider:
         `JWKS_TTL_S` old - or, with `unknown_kid`, when a token named a key not held, at most once
         every `JWKS_REFETCH_COOLDOWN_S`.
 
-        A failed fetch keeps the keys held, and with none held is not retried for `FAILURE_RETRY_S`.
+        A failed fetch, or a set with no usable key, keeps the keys held; either way the provider is
+        not asked again on the TTL for `FAILURE_RETRY_S`.
 
         Raises:
             ProviderUnavailable: no keys are held and none could be fetched.
@@ -546,7 +547,7 @@ class OidcProvider:
                 if unknown_kid:
                     if now - self._keys_tried_at < JWKS_REFETCH_COOLDOWN_S:
                         return self._keys
-                elif now - self._keys_at < JWKS_TTL_S:
+                elif now - self._keys_at < JWKS_TTL_S or now < self._keys_retry_at:
                     return self._keys
             elif now < self._keys_retry_at:
                 assert self._keys_failure is not None
@@ -561,6 +562,10 @@ class OidcProvider:
                     what="signing keys",
                 )
                 keys = build_key_set(document)
+                if not keys:
+                    raise ProviderUnavailable(
+                        "jwks", f"the provider publishes no signing key likearr can use: {_NO_SIGNING_KEY}"
+                    )
             except Exception as exc:  # anything unexpected is a failed fetch, cached like one
                 failure = _unavailable(exc, "jwks", "signing keys")
                 self._keys_retry_at = now + FAILURE_RETRY_S

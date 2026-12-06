@@ -84,6 +84,7 @@ class FakeProvider:
     def __init__(self) -> None:
         self.discovery: dict[str, Any] = copy.deepcopy(DISCOVERY)
         self.jwks: dict[str, Any] = {"keys": [public(RSA_KEY)]}
+        self.jwks_status = 200
         self.token_status = 200
         self.token_body: Any = {}
         self.token_headers: dict[str, str] = {}
@@ -101,7 +102,7 @@ class FakeProvider:
         if path == DISCOVERY_PATH:
             return httpx.Response(200, json=self.discovery)
         if path == JWKS_PATH:
-            return httpx.Response(200, json=self.jwks)
+            return httpx.Response(self.jwks_status, json=self.jwks)
         if path == TOKEN_PATH and request.method == "POST":
             return httpx.Response(self.token_status, json=self.token_body, headers=self.token_headers)
         return httpx.Response(404)
@@ -543,6 +544,45 @@ def test_a_failed_key_refetch_keeps_the_last_good_set(provider: OidcProvider, fa
     assert provider.keys() is first
     clock.t += JWKS_REFETCH_COOLDOWN_S
     assert provider.keys(unknown_kid=True) is first
+
+
+def test_an_empty_key_set_keeps_the_held_keys(provider: OidcProvider, fake: FakeProvider, clock: Clock) -> None:
+    first = provider.keys()
+    clock.t += JWKS_TTL_S
+    fake.jwks = {"keys": []}
+
+    assert provider.keys() is first
+    assert provider.keys() is first
+    assert fake.count(JWKS_PATH) == 2
+
+
+def test_an_empty_key_set_is_unavailable_and_negatively_cached(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    fake.jwks = {"keys": [{"kty": "oct", "k": "AAAA"}]}
+
+    for _ in range(2):
+        with pytest.raises(ProviderUnavailable) as caught:
+            provider.keys()
+        assert caught.value.check == "jwks"
+    assert fake.count(JWKS_PATH) == 1
+
+
+def test_stale_keys_are_not_refetched_inside_the_retry_window(
+    provider: OidcProvider, fake: FakeProvider, clock: Clock
+) -> None:
+    first = provider.keys()
+    clock.t += JWKS_TTL_S
+    fake.jwks_status = 500
+
+    for _ in range(3):
+        assert provider.keys() is first
+        clock.t += 10
+    assert fake.count(JWKS_PATH) == 2
+
+    clock.t += FAILURE_RETRY_S
+    provider.keys()
+    assert fake.count(JWKS_PATH) == 3
 
 
 def test_keys_that_cannot_be_fetched_are_unavailable_and_not_asked_for_again_at_once(
