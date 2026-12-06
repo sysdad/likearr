@@ -251,6 +251,14 @@ def test_start_with_the_provider_down_says_single_sign_on_is_unavailable(
     assert not response.headers.get_list("set-cookie")
 
 
+def test_the_unavailable_error_is_shown_once(client: TestClient, fake: FakeProvider) -> None:
+    fake.down = True
+
+    page = client.get(START, follow_redirects=False).text
+
+    assert page.count("unavailable right now") == 1
+
+
 def test_start_answers_404_when_single_sign_on_is_off(tmp_path: Path, fake: FakeProvider, now: Now) -> None:
     app = _app(tmp_path, fake, now, password=PASSWORD, oidc=None)
     with TestClient(app, base_url=BASE) as c:
