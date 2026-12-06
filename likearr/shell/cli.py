@@ -22,7 +22,17 @@ from pathlib import Path
 from likearr import __version__
 from likearr.adapters.health import build_sinks
 from likearr.adapters.lock import LockHeld
-from likearr.config import UI_PASSWORD_ENV, UI_PASSWORD_MIN_LENGTH, ConfigError, load_config, write_initial_config
+from likearr.config import (
+    OIDC_CLIENT_SECRET_ENV,
+    OIDC_REQUIRED_ENV,
+    UI_PASSWORD_ENV,
+    UI_PASSWORD_LOGIN_ENV,
+    UI_PASSWORD_MIN_LENGTH,
+    ConfigError,
+    OidcSettings,
+    load_config,
+    write_initial_config,
+)
 from likearr.logging_setup import setup_logging
 from likearr.models import EXIT_BUSY, EXIT_ERROR
 from likearr.playlist_names import names_path
@@ -275,7 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     start = subparsers.add_parser(
         "start",
-        help="the likearr service: web UI, scheduler and job runner (needs LIKEARR_UI_PASSWORD)",
+        help="the likearr service: web UI, scheduler and job runner (needs LIKEARR_UI_PASSWORD or single sign-on)",
     )
     start.add_argument(
         "--host", default="127.0.0.1", help="address to listen on (default: 127.0.0.1; 0.0.0.0 in a container)"
@@ -400,30 +410,68 @@ def _dispatch(args: argparse.Namespace) -> int:
 def _start(args: argparse.Namespace) -> int:
     """`likearr start`. Never builds a `Context`: the server reads, and its child jobs do the work.
 
-    Fails closed: without ``LIKEARR_UI_PASSWORD``, or with one shorter than
-    ``UI_PASSWORD_MIN_LENGTH``, there is no server, because a UI that can unmonitor hundreds of
-    albums must not start open or behind a guessable password. The web dependencies are imported
+    Fails closed: with no way to sign in - password login on without ``LIKEARR_UI_PASSWORD``, or
+    off without single sign-on - or a password shorter than ``UI_PASSWORD_MIN_LENGTH``, there is
+    no server, because a UI that can unmonitor hundreds of albums must not start open or behind a
+    guessable password (`_sign_in_methods`). The web dependencies are imported
     here and nowhere else, so every other command starts without paying for uvicorn's import.
     """
     from likearr.web.server import serve
 
-    # Taken out of the environment as it is read: nothing the server spawns can inherit it then.
-    password = os.environ.pop(UI_PASSWORD_ENV, "")
-    if not password.strip():
-        emit(f"refusing to start: {UI_PASSWORD_ENV} is not set, and the web UI never runs without a password")
-        return EXIT_ERROR
-    # Counted as given, the same value `serve` compares logins against. Only the length is named.
-    if len(password) < UI_PASSWORD_MIN_LENGTH:
-        emit(
-            f"refusing to start: {UI_PASSWORD_ENV} is {len(password)} character{'' if len(password) == 1 else 's'}; "
-            f"use at least {UI_PASSWORD_MIN_LENGTH} (openssl rand -base64 24 makes one)"
-        )
+    try:
+        password, oidc = _sign_in_methods()
+    except ConfigError as exc:
+        emit(f"refusing to start: {exc}")
         return EXIT_ERROR
     config_path = Path(args.config).resolve()
     # A first start with only Compose's environment and an empty volume: no hand-written file.
     if write_initial_config(config_path):
         emit(f"wrote a new config file at {config_path} from the example; finish setting up in the browser")
-    return serve(config_path, host=args.host, port=args.port, password=password, verbose=args.verbose)
+    return serve(config_path, host=args.host, port=args.port, password=password, oidc=oidc, verbose=args.verbose)
+
+
+def _sign_in_methods() -> tuple[str | None, OidcSettings | None]:
+    """The password (``None`` when password login is off) and the single sign-on settings
+    (``None`` when not configured) `start` serves with.
+
+    The password and the client secret are taken out of the environment as they are read, whatever
+    the outcome: nothing the server spawns can inherit them then. `UI_PASSWORD_LOGIN_ENV` is read
+    here and nowhere else.
+
+    Raises:
+        ConfigError: one line naming the setting to fix, never a value.
+    """
+    given = os.environ.pop(UI_PASSWORD_ENV, "")
+    try:
+        flag = os.environ.get(UI_PASSWORD_LOGIN_ENV, "").strip().lower() or "on"
+        if flag not in {"on", "off"}:
+            raise ConfigError(f"{UI_PASSWORD_LOGIN_ENV} must be on or off")
+        oidc = OidcSettings.from_env()
+    finally:
+        os.environ.pop(OIDC_CLIENT_SECRET_ENV, None)
+    password = given if given.strip() else None
+    if flag == "off":
+        if oidc is None:
+            raise ConfigError(
+                f"{UI_PASSWORD_LOGIN_ENV} is off but single sign-on is not configured: set "
+                f"{', '.join(OIDC_REQUIRED_ENV)}, or set {UI_PASSWORD_LOGIN_ENV}=on"
+            )
+        if password is not None:
+            raise ConfigError(
+                f"password login is off but {UI_PASSWORD_ENV} is set: set {UI_PASSWORD_LOGIN_ENV}=on to use the "
+                "password, or remove it"
+            )
+        return None, oidc
+    if password is None:
+        hint = f", or set {UI_PASSWORD_LOGIN_ENV}=off for single sign-on only" if oidc is not None else ""
+        raise ConfigError(f"{UI_PASSWORD_ENV} is not set, and the web UI never runs without a password{hint}")
+    # Counted as given, the same value `serve` compares logins against. Only the length is named.
+    if len(password) < UI_PASSWORD_MIN_LENGTH:
+        raise ConfigError(
+            f"{UI_PASSWORD_ENV} is {len(password)} character{'' if len(password) == 1 else 's'}; "
+            f"use at least {UI_PASSWORD_MIN_LENGTH} (openssl rand -base64 24 makes one)"
+        )
+    return password, oidc
 
 
 def _held_without_state(args: argparse.Namespace) -> int | None:

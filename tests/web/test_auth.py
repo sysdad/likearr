@@ -31,6 +31,12 @@ def test_the_password_must_match_exactly() -> None:
     assert password_matches("pässwörd", "pässwörd")
 
 
+def test_an_empty_expected_password_never_matches() -> None:
+    """With password login off there is no password: nothing may match it, the empty string least."""
+    assert not password_matches("", "")
+    assert not password_matches("anything", "")
+
+
 # ---------------------------------------------------------------- limiter
 
 

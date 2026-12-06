@@ -16,7 +16,14 @@ Env vars (secrets):
   LIKEARR_SPOTIFY_CLIENT_ID     Spotify app client id (required for Spotify)
   LIKEARR_SPOTIFY_CLIENT_SECRET optional; PKCE flow needs none
   LIKEARR_MQTT_USERNAME / LIKEARR_MQTT_PASSWORD   optional, for the MQTT health sink
-  LIKEARR_UI_PASSWORD           required by `likearr start` (the web UI) only, 16+ characters
+  LIKEARR_UI_PASSWORD           `likearr start` (the web UI) only, 16+ characters; required while
+                                password login is on
+  LIKEARR_OIDC_CLIENT_SECRET    single sign-on's client secret, with the other LIKEARR_OIDC_ settings
+
+Env vars (sign-in, `likearr start` only; see `OidcSettings`):
+  LIKEARR_UI_PASSWORD_LOGIN     optional, on (the default) or off; off leaves single sign-on only
+  LIKEARR_OIDC_ISSUER / LIKEARR_OIDC_CLIENT_ID / LIKEARR_OIDC_ALLOWED_GROUPS   single sign-on
+  LIKEARR_OIDC_PROVIDER_NAME    optional, the sign-in link's label
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import sys
 import tomllib
 import unicodedata
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -62,6 +70,119 @@ ALLOWED_HOSTS_ENV = "LIKEARR_ALLOWED_HOSTS"
 MUSICBRAINZ_CONTACT_ENV = "LIKEARR_MUSICBRAINZ_CONTACT"
 DEFAULT_MUSICBRAINZ_CONTACT = "https://github.com/sysdad/likearr"
 """The project URL: a normal MusicBrainz User-Agent contact when the install sets none."""
+
+UI_PASSWORD_LOGIN_ENV = "LIKEARR_UI_PASSWORD_LOGIN"
+"""``on`` (the default when unset or blank) or ``off``: whether the web UI offers password login.
+Read by `start` only, which resolves it into the password it passes on (``None`` when off)."""
+
+OIDC_ISSUER_ENV = "LIKEARR_OIDC_ISSUER"
+OIDC_CLIENT_ID_ENV = "LIKEARR_OIDC_CLIENT_ID"
+OIDC_CLIENT_SECRET_ENV = "LIKEARR_OIDC_CLIENT_SECRET"
+OIDC_ALLOWED_GROUPS_ENV = "LIKEARR_OIDC_ALLOWED_GROUPS"
+OIDC_PROVIDER_NAME_ENV = "LIKEARR_OIDC_PROVIDER_NAME"
+
+OIDC_REQUIRED_ENV = (OIDC_ISSUER_ENV, OIDC_CLIENT_ID_ENV, OIDC_CLIENT_SECRET_ENV, OIDC_ALLOWED_GROUPS_ENV)
+"""Single sign-on is on when any of these is set, and then every one must be set and non-blank."""
+
+OIDC_ANY_GROUP = "*"
+"""`OIDC_ALLOWED_GROUPS_ENV`'s value for "anyone the provider lets through for this client"."""
+
+OIDC_DEFAULT_PROVIDER_NAME = "single sign-on"
+OIDC_MAX_PROVIDER_NAME = 40
+
+
+@dataclass(frozen=True, slots=True)
+class OidcSettings:
+    """Single sign-on (OpenID Connect) settings, from the environment only.
+
+    `load_config` never reads these: only `start` calls `from_env`, once, before it takes the client
+    secret out of its own environment, and hands the result to the web app.
+    """
+
+    issuer: str
+    """Exactly as the provider publishes it, trailing slash included."""
+    client_id: str
+    client_secret: str = field(repr=False)
+    allowed_groups: tuple[str, ...] | None
+    """Group names a ``groups`` claim must contain one of, or ``None`` for `OIDC_ANY_GROUP`."""
+    provider_name: str = OIDC_DEFAULT_PROVIDER_NAME
+    """The sign-in button's label: "Sign in with <provider_name>"."""
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> OidcSettings | None:
+        """The settings in `environ` (default `os.environ`), or ``None`` when every one of
+        `OIDC_REQUIRED_ENV` is unset or blank (an empty env-file line counts as unset).
+
+        Raises:
+            ConfigError: one line naming each variable with a problem, never a value.
+        """
+        env = os.environ if environ is None else environ
+        if not any(env.get(name, "").strip() for name in OIDC_REQUIRED_ENV):
+            return None
+        missing = [name for name in OIDC_REQUIRED_ENV if not env.get(name, "").strip()]
+        if missing:
+            raise ConfigError(
+                f"single sign-on is partly configured: set {', '.join(missing)} too, "
+                "or leave every LIKEARR_OIDC_ variable unset"
+            )
+        problems: list[str] = []
+        issuer = env[OIDC_ISSUER_ENV].strip()
+        issuer_problem = _oidc_issuer_problem(issuer)
+        if issuer_problem:
+            problems.append(issuer_problem)
+        groups = _oidc_allowed_groups(env[OIDC_ALLOWED_GROUPS_ENV], problems)
+        name = env.get(OIDC_PROVIDER_NAME_ENV, "").strip() or OIDC_DEFAULT_PROVIDER_NAME
+        if len(name) > OIDC_MAX_PROVIDER_NAME or not name.isprintable():
+            problems.append(
+                f"{OIDC_PROVIDER_NAME_ENV} must be at most {OIDC_MAX_PROVIDER_NAME} printable characters on one line"
+            )
+        if problems:
+            raise ConfigError("; ".join(problems))
+        return cls(
+            issuer=issuer,
+            client_id=env[OIDC_CLIENT_ID_ENV].strip(),
+            client_secret=env[OIDC_CLIENT_SECRET_ENV].strip(),
+            allowed_groups=groups,
+            provider_name=name,
+        )
+
+
+def _oidc_issuer_problem(issuer: str) -> str | None:
+    """Why `issuer` is not an https issuer URL, or ``None``. Never includes the value."""
+    plain = (
+        f"{OIDC_ISSUER_ENV} must be the provider's issuer: an https:// address with a host name, "
+        "and no query, fragment, user name or spaces"
+    )
+    if not issuer.startswith("https://") or any(not " " < c <= "~" for c in issuer) or "?" in issuer or "#" in issuer:
+        return plain
+    try:
+        parts = urllib.parse.urlsplit(issuer)
+        _ = parts.port
+    except ValueError:
+        return plain
+    if not parts.hostname or "@" in parts.netloc:
+        return plain
+    if "/.well-known/" in f"{parts.path}/":
+        return (
+            f"{OIDC_ISSUER_ENV} looks like a discovery URL: set it to the issuer, the part before "
+            "/.well-known/, exactly as the provider shows it"
+        )
+    return None
+
+
+def _oidc_allowed_groups(raw: str, problems: list[str]) -> tuple[str, ...] | None:
+    """`OIDC_ALLOWED_GROUPS_ENV` as names, or ``None`` for `OIDC_ANY_GROUP`; a problem is appended."""
+    if raw.strip() == OIDC_ANY_GROUP:
+        return None
+    names = [part.strip() for part in raw.split(",")]
+    if any(not n or OIDC_ANY_GROUP in n for n in names):
+        problems.append(
+            f"{OIDC_ALLOWED_GROUPS_ENV} must be group names separated by commas, with no empty entries, "
+            f"or exactly {OIDC_ANY_GROUP} to let in anyone the provider lets through"
+        )
+        return ()
+    return tuple(dict.fromkeys(names))
+
 
 DEFAULT_TOKEN_FILE = "spotify-token.json"
 DEFAULT_STATE_DB = "state.sqlite"
@@ -535,9 +656,20 @@ _SECRET_ENV: dict[tuple[str, str], str] = {
     ("health.mqtt", "username"): "LIKEARR_MQTT_USERNAME",
     ("health.mqtt", "password"): "LIKEARR_MQTT_PASSWORD",
     ("ui", "password"): "LIKEARR_UI_PASSWORD",
+    ("ui", "oidc_client_secret"): OIDC_CLIENT_SECRET_ENV,
 }
 """Secrets someone might write into the file. They are never read from it, so they are unknown keys
 like any other; the message names the env var instead of guessing at a spelling."""
+
+_SIGN_IN_ENV: dict[tuple[str, str], str] = {
+    ("ui", "oidc_issuer"): OIDC_ISSUER_ENV,
+    ("ui", "oidc_client_id"): OIDC_CLIENT_ID_ENV,
+    ("ui", "oidc_allowed_groups"): OIDC_ALLOWED_GROUPS_ENV,
+    ("ui", "oidc_provider_name"): OIDC_PROVIDER_NAME_ENV,
+    ("ui", "password_login"): UI_PASSWORD_LOGIN_ENV,
+}
+"""Sign-in settings someone might write into `[ui]`. Like the secrets, they are read only from the
+environment, so no setting saved in the file can change how people sign in."""
 
 REMOVED_KEYS: dict[tuple[str, str], str] = {
     ("lidarr", "url"): LIDARR_URL_ENV,
@@ -568,9 +700,15 @@ def _unknown_keys(table: dict[str, Any], name: str) -> list[str]:
         if key in known:
             continue
         env = _SECRET_ENV.get((name, key))
-        hint = (
-            f" (secrets are read only from the environment: set {env})" if env else _did_you_mean(key, known, _QUOTED)
-        )
+        sign_in_env = _SIGN_IN_ENV.get((name, key))
+        if env:
+            hint = f" (secrets are read only from the environment: set {env})"
+        elif sign_in_env:
+            hint = f" (sign-in settings are read only from the environment: set {sign_in_env})"
+        elif name == "ui" and key.startswith("oidc_"):
+            hint = " (sign-in settings are read only from the environment: see the LIKEARR_OIDC_ variables)"
+        else:
+            hint = _did_you_mean(key, known, _QUOTED)
         out.append(f"[{name}] unknown key {key!r}{hint}")
     return out
 

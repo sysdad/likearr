@@ -90,7 +90,7 @@ part of the table - as (path, methods, the handler's name). Starlette adds HEAD 
 
 def test_the_route_table_is_exactly_the_pinned_one(tmp_path: Path) -> None:
     (tmp_path / "config.toml").write_text(CONFIG)
-    app = create_app(WebSettings(config_path=tmp_path / "config.toml", password="x"))
+    app = create_app(WebSettings(config_path=tmp_path / "config.toml", password="route-table-password"))
     while not isinstance(app, Starlette):  # under the security-header and body-limit wrappers
         app = app.app  # type: ignore[attr-defined]
 

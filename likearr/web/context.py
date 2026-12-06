@@ -21,6 +21,9 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import anyio
+import httpx
+from itsdangerous import URLSafeTimedSerializer
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 from starlette.templating import Jinja2Templates
@@ -28,13 +31,14 @@ from starlette.templating import Jinja2Templates
 from likearr import __version__, commit
 from likearr.adapters.spotify import can_read_collaborative, read_granted_scopes
 from likearr.adapters.state_sqlite import SqliteState, peek_last_run
-from likearr.config import Config, ConfigError, load_config
+from likearr.config import Config, ConfigError, OidcSettings, load_config
 from likearr.playlist_names import NamesCache, names_path, read_names, write_names
 from likearr.shell.last_run import LastRun, read_last_run
 from likearr.web import prune, spotify_connect
 from likearr.web.auth import LoginLimiter, content_security_policy
 from likearr.web.helpers import _names_of, _needs_reauth_ids_of, _not_owned_ids_of, _parse_playlists, _playlist_jobs
 from likearr.web.jobs import JOB_PHASE_APPLY, JobMeta, JobRefused, JobRunner, JobState
+from likearr.web.oidc import OidcProvider
 from likearr.web.plans import EXPIRE_AFTER, plan_token_of_file
 from likearr.web.schedule import SCHEDULED_KIND
 from likearr.web.status import ago, change_summary, short_message, waiting_changes
@@ -61,11 +65,17 @@ RefreshArtist and can run past ten. Keep the two in step."""
 SHUTDOWN_MARGIN_S = 2 * 60
 """Left of the grace period for uvicorn's own shutdown once the apply has finished."""
 
+OIDC_THREADS = 4
+"""The most worker threads single sign-on's provider calls hold at once (`_Web.oidc_limiter`)."""
+
 
 @dataclass(slots=True)
 class WebSettings:
     config_path: Path
-    password: str
+    password: str | None
+    """The login password, or ``None`` when password login is off."""
+    oidc: OidcSettings | None = None
+    """Single sign-on, or ``None`` when it is not configured."""
     cli: Sequence[str] | None = None
     """How a job starts likearr. Default: this interpreter, ``-m likearr.shell.cli -c <config>``."""
     session_secret: str | None = None
@@ -87,6 +97,12 @@ class WebSettings:
     """Preview the Lidarr setup at start while a root folder or quality profile is not chosen yet
     (`routes.settings.preview_setup_if_needed`). `likearr start` turns it on; tests only where
     they test it, for the same reason as `auto_fetch_names`."""
+    auto_oidc_warm_up: bool = False
+    """Fetch the single sign-on provider's discovery document and keys in the background at start
+    (`oidc.OidcProvider.warm_up`). `likearr start` turns it on; tests only where they test it, so
+    no test reaches a provider it never asked for."""
+    oidc_transport: httpx.BaseTransport | None = None
+    """How the single sign-on provider is reached. Default: the network; tests pass a fake."""
     scheduler: bool = False
     """Start the in-service scheduler (`likearr.web.schedule.Scheduler`) in the lifespan. `likearr
     start` turns it on; tests only where they test it, so a background thread computing `next_fire`
@@ -161,6 +177,25 @@ class _Web:
         self.generation = secrets.token_hex(8)
         """The current session generation (see `auth.GENERATION_KEY`). In memory, so a restart
         also ends every session - as the fresh signing key already does."""
+        self.oidc = OidcProvider(settings.oidc, transport=settings.oidc_transport) if settings.oidc else None
+        """The single sign-on provider and its caches, or ``None`` when single sign-on is off."""
+        self.oidc_public_url: str = ""
+        """``[ui] public_url`` as it was at start, when single sign-on is on; set once by `create_app`."""
+        self.oidc_redirect_uri: str | None = None
+        """``<[ui] public_url>/oidc/callback`` when single sign-on is on, set once by `create_app`:
+        the authorize and token requests send this same value even if the file changes meanwhile."""
+        self._oidc_limiter: anyio.CapacityLimiter | None = None
+        self.oidc_cookie = URLSafeTimedSerializer(secrets.token_urlsafe(32), salt="likearr-oidc-transaction")
+        """Signs single sign-on's transaction cookie (`routes.oidc`). Its key is made here, so a
+        restart ends every sign-in still in progress, as it ends every session."""
+
+    def oidc_limiter(self) -> anyio.CapacityLimiter:
+        """The worker threads single sign-on's calls to the provider may take, at most
+        `OIDC_THREADS`, so a slow provider never takes the whole shared pool. Made on first use,
+        inside the event loop."""
+        if self._oidc_limiter is None:
+            self._oidc_limiter = anyio.CapacityLimiter(OIDC_THREADS)
+        return self._oidc_limiter
 
     def _cache_playlist_names(self, job_dir: Path) -> Mapping[str, str]:
         """A playlists job's finish hook: merge its answer into the names file. Runs only for a job
@@ -385,6 +420,26 @@ class _Web:
             one_click = spotify_connect.one_click_form_action(request.headers.get("host", ""), config.ui.public_url)
             if one_click:
                 response.headers["content-security-policy"] = content_security_policy(form_action=one_click)
+        return response
+
+    def render_login(self, request: Request, error: str = "", status_code: int = 200) -> Response:
+        """The login page, for a visitor who may not be signed in: rendered from its own context
+        only, so it carries no nav data (Review badge, running job, flash) and never touches the
+        session. Also the page every single sign-on failure shows. Never cached.
+
+        It shows the password form only while password login is on, and the single sign-on link
+        while that is configured. Whether the provider is unavailable comes from its cache, never
+        a fetch."""
+        sso = None
+        if self.oidc is not None:
+            sso = {
+                "href": f"{self.oidc_public_url}/oidc/start?h=1",
+                "name": self.oidc.settings.provider_name,
+                "unavailable": self.oidc.available() is False,
+            }
+        context = {"error": error, "password_login": self.settings.password is not None, "sso": sso}
+        response = self.templates.TemplateResponse(request, "login.html", context, status_code=status_code)
+        response.headers["cache-control"] = "no-store"
         return response
 
 

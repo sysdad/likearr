@@ -11,6 +11,19 @@ descriptions, not here. Future releases go back to the fuller `Added` / `Changed
 
 ## [Unreleased]
 
+### Added
+
+- **Single sign-on.** likearr can sign you in through an OpenID Connect provider such as Authentik,
+  set up with the `LIKEARR_OIDC_` environment variables and `[ui] public_url`. Sign-in can be
+  limited to groups (`LIKEARR_OIDC_ALLOWED_GROUPS`). A single sign-on session lasts 12 hours. See
+  [Single sign-on](docs/install.md#single-sign-on-oidc).
+- **`LIKEARR_UI_PASSWORD_LOGIN`.** Set it to `off` to sign in with single sign-on only. Unset, it is
+  `on`, and the password works as before.
+
+### Upgrade notes
+
+- Nothing to change: without the new variables, likearr signs in with the password as before.
+
 ## [0.5.5]
 
 ### Changed

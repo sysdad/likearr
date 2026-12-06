@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 from collections.abc import AsyncIterator, Container, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -48,7 +49,7 @@ from likearr.adapters.spotify import (
     reauth_due,
 )
 from likearr.adapters.state_sqlite import RunRow, SqliteState
-from likearr.config import ALLOWED_HOSTS_ENV, Config, ConfigError, is_mbid, load_config
+from likearr.config import ALLOWED_HOSTS_ENV, UI_PASSWORD_MIN_LENGTH, Config, ConfigError, is_mbid, load_config
 from likearr.core.cron import next_fire
 from likearr.core.explain import STATUSES, deniable, deny_note, more_note
 from likearr.models import PHASE_MARKER_APPLY, PROGRESS_MARKER_POST_RESOLVE, Diff, HealthRecord, RunStatus
@@ -65,6 +66,7 @@ from likearr.web.auth import (
     CrossOriginMiddleware,
     SecureCookieMiddleware,
     SecurityHeadersMiddleware,
+    host_allowed,
     password_matches,
     signed_in,
 )
@@ -78,11 +80,13 @@ from likearr.web.context import (
 )
 from likearr.web.helpers import _first_applied, _read_plan, unwritable_message
 from likearr.web.jobs import JobMeta, JobRefused, JobState, last_json_object
+from likearr.web.oidc import public_host as oidc_public_host
 from likearr.web.plans import (
     EXPIRE_AFTER,
     run_change_sections,
 )
 from likearr.web.routes import cleanup as cleanup_routes
+from likearr.web.routes import oidc as oidc_routes
 from likearr.web.routes import plans as plans_routes
 from likearr.web.routes import settings as settings_routes
 from likearr.web.routes.cleanup import _prune_or_none
@@ -186,7 +190,7 @@ def favicon_ico(request: Request) -> Response:
 
 
 def login_form(request: Request) -> Response:
-    return _web(request).render(request, "login.html", {"error": ""})
+    return _web(request).render_login(request)
 
 
 async def login(request: Request) -> Response:
@@ -204,9 +208,9 @@ async def login(request: Request) -> Response:
     wait = web.limiter.blocked_for(address)
     if wait > 0:
         error = f"Too many attempts. Try again in {int(wait) + 1} seconds."
-        return web.render(request, "login.html", {"error": error}, status_code=429)
+        return web.render_login(request, error, status_code=429)
     given = form.get("password")
-    if isinstance(given, str) and password_matches(given, web.settings.password):
+    if isinstance(given, str) and password_matches(given, web.settings.password or ""):
         web.limiter.succeeded(address)
         request.session.clear()
         request.session[SESSION_KEY] = True
@@ -214,12 +218,13 @@ async def login(request: Request) -> Response:
         return RedirectResponse("/", status_code=303)
     web.limiter.failed(address)
     log.warning("failed login from %s", address)
-    return web.render(request, "login.html", {"error": "That is not the password."}, status_code=401)
+    return web.render_login(request, "That is not the password.", status_code=401)
 
 
 async def logout(request: Request) -> Response:
     """End the session, and every copy of its cookie: a signed cookie cannot be revoked, so the
-    generation it names is. One user, one password: logging out logs out every browser."""
+    generation it names is. Logging out logs out every browser, whichever way each signed in. It
+    does not end the single sign-on provider's own session."""
     _web(request).end_sessions()
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
@@ -1185,7 +1190,7 @@ def _not_found(request: Request, exc: Exception) -> Response:
     no nav, running-job pill or version. A fragment endpoint that answers its own 404 (a missing
     job, a missing run) never raises, so it never comes here."""
     web = _web(request)
-    if not signed_in(request.session, web.generation):
+    if not signed_in(request.session, web.generation, web.now().timestamp()):
         return PlainTextResponse("Not Found", status_code=404)
     return web.render(request, "missing.html", {"what": "page"}, status_code=404)
 
@@ -1208,6 +1213,43 @@ def _unwritable(request: Request, exc: Exception) -> Response:
 # ---------------------------------------------------------------- the app
 
 
+def _check_sign_in(settings: WebSettings, config: Config, hosts: Sequence[str], *, any_ipv4: bool) -> None:
+    """Refuses a combination of sign-in settings that would leave no safe way in, and logs the
+    methods that are on.
+
+    Raises:
+        ValueError: `settings` breaks the invariant `start` already guarantees: a password is
+            ``None`` or 16+ characters, and with no password single sign-on is on.
+        ConfigError: single sign-on is on but `[ui] public_url`, which its redirect URI is built
+            from, is empty, is not a plain ``https://host[:port]`` (`oidc.public_host`), or names
+            a host likearr does not answer to.
+    """
+    password, oidc = settings.password, settings.oidc
+    if (password is not None and len(password) < UI_PASSWORD_MIN_LENGTH) or (password is None and oidc is None):
+        raise ValueError("WebSettings needs a sign-in method: a password of 16+ characters, single sign-on, or both")
+    if oidc is not None:
+        if not config.ui.public_url:
+            raise ConfigError(
+                f"single sign-on needs [ui] public_url, the https address people reach likearr at: add a "
+                f"public_url line under [ui] in {settings.config_path} by hand, then restart likearr"
+            )
+        public_host = oidc_public_host(config.ui.public_url)
+        if public_host is None:
+            raise ConfigError(
+                "single sign-on needs a plain host name in [ui] public_url: https://host or "
+                "https://host:port, with no user name, trailing dot or IPv6 address"
+            )
+        if not host_allowed(public_host, hosts, any_ipv4=any_ipv4):
+            raise ConfigError(
+                f"single sign-on needs likearr to answer to [ui] public_url's host: add that host to "
+                f"{ALLOWED_HOSTS_ENV} in likearr's environment, then restart likearr"
+            )
+    methods = " and ".join(
+        m for m, on in (("password", password is not None), ("single sign-on", oidc is not None)) if on
+    )
+    log.info("sign-in methods: %s", methods)
+
+
 def create_app(settings: WebSettings) -> ASGIApp:
     """Build the app. Reads the config once for what cannot change without a restart: the hosts
     it answers to, the lock and the job root. Pages re-read it on every request.
@@ -1224,6 +1266,9 @@ def create_app(settings: WebSettings) -> ASGIApp:
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         web.runner.recover()
+        if settings.auto_oidc_warm_up and web.oidc is not None:
+            # In the background: startup never waits on the provider, whatever its state.
+            threading.Thread(target=web.oidc.warm_up, name="oidc-warm-up", daemon=True).start()
         if settings.auto_fetch_names:
             await anyio.to_thread.run_sync(web.fetch_names_if_needed)
         if settings.auto_preview_setup:
@@ -1248,6 +1293,10 @@ def create_app(settings: WebSettings) -> ASGIApp:
         " and any IPv4 address" if any_ipv4 else "",
         ALLOWED_HOSTS_ENV,
     )
+    _check_sign_in(settings, config, hosts, any_ipv4=any_ipv4)
+    if settings.oidc is not None:
+        web.oidc_public_url = config.ui.public_url
+        web.oidc_redirect_uri = f"{config.ui.public_url}/oidc/callback"
     middleware = [
         Middleware(AllowedHostMiddleware, allowed_hosts=hosts, any_ipv4=any_ipv4),
         Middleware(CrossOriginMiddleware),
@@ -1266,13 +1315,14 @@ def create_app(settings: WebSettings) -> ASGIApp:
             https_only=False,
             path="/",
         ),
-        Middleware(AuthGateMiddleware, generation=lambda: web.generation),
+        Middleware(AuthGateMiddleware, generation=lambda: web.generation, now=lambda: web.now().timestamp()),
     ]
     routes = [
         Route("/healthz", healthz),
         Route("/favicon.ico", favicon_ico, methods=["GET"]),
         Route("/login", login_form, methods=["GET"]),
-        Route("/login", login, methods=["POST"]),
+        # Not registered with password login off: a POST answers 405, and no form can sign in.
+        *([Route("/login", login, methods=["POST"])] if settings.password is not None else []),
         Route("/logout", logout, methods=["POST"]),
         Route("/", status),
         Route("/run-now", run_now, methods=["POST"]),
@@ -1286,6 +1336,7 @@ def create_app(settings: WebSettings) -> ASGIApp:
         *settings_routes.ROUTES,
         *cleanup_routes.ROUTES,
         *plans_routes.ROUTES,
+        *(oidc_routes.ROUTES if settings.oidc is not None else ()),
         Route("/jobs", jobs_page, methods=["GET"]),
         Route("/jobs/{job_id}", job_page, methods=["GET"]),
         Route("/jobs/{job_id}/fragment", job_fragment, methods=["GET"]),

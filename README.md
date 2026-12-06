@@ -93,7 +93,8 @@ docker compose up -d
 The container runs as uid 1000. If it shows as unhealthy in `docker ps`, it can't write
 `./likearr-data`: see [Troubleshooting](docs/troubleshooting.md#the-container-is-unhealthy).
 
-Open `http://<host>:8770` and log in with `LIKEARR_UI_PASSWORD`. Everything else is set up in the
+Open `http://<host>:8770` and log in with `LIKEARR_UI_PASSWORD` (or set up
+[single sign-on](docs/install.md#single-sign-on-oidc) later). Everything else is set up in the
 browser:
 
 1. **Settings -> Connect Spotify.** Approve access on Spotify's page, then paste back the address

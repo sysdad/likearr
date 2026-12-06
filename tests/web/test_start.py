@@ -197,6 +197,7 @@ def test_start_turns_the_scheduler_on(
 
     (settings,) = seen
     assert settings.scheduler is True
+    assert settings.auto_oidc_warm_up is True
     assert settings.workers == 1
     assert settings.reload is False
 
@@ -276,6 +277,27 @@ def test_start_refuses_a_ui_block_with_a_problem(
     assert "[ui] cli_command" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("key", "env"), [("oidc_issuer", "LIKEARR_OIDC_ISSUER"), ("password_login", "LIKEARR_UI_PASSWORD_LOGIN")]
+)
+def test_start_refuses_a_sign_in_key_in_the_ui_block(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    uvicorn_calls: list[dict[str, Any]],
+    key: str,
+    env: str,
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    path = tmp_path / "config.toml"
+    path.write_text(CONFIG.replace("[ui]\n", f'[ui]\n{key} = "off"\n'))
+
+    assert cli.main(["start", "-c", str(path)]) == EXIT_ERROR
+    assert f"set {env}" in capsys.readouterr().out
+    assert uvicorn_calls == []
+
+
 def test_start_refuses_bad_allowed_hosts_naming_the_variable(
     config_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], no_context: None
 ) -> None:
@@ -327,3 +349,316 @@ def test_start_takes_the_password_out_of_the_environment(
     cli.main(["start", "-c", str(config_path)])
 
     assert "LIKEARR_UI_PASSWORD" not in os.environ
+
+
+# ---------------------------------------------------------------- sign-in methods
+
+OIDC_SECRET = "oidc-client-secret-SENTINEL"
+
+OIDC_ENV = {
+    "LIKEARR_OIDC_ISSUER": "https://auth.example.com/application/o/likearr/",
+    "LIKEARR_OIDC_CLIENT_ID": "likearr",
+    "LIKEARR_OIDC_CLIENT_SECRET": OIDC_SECRET,
+    "LIKEARR_OIDC_ALLOWED_GROUPS": "likearr-admins",
+}
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """What `start` passed to `serve`, which is not run."""
+    import likearr.web.server as server_module
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_serve(config_path: Any, **kwargs: Any) -> int:
+        calls.append(kwargs)
+        return EXIT_OK
+
+    monkeypatch.setattr(server_module, "serve", fake_serve)
+    return calls
+
+
+def _set_oidc(monkeypatch: pytest.MonkeyPatch, **changes: str | None) -> None:
+    for name, value in {**OIDC_ENV, **changes}.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+def _refused(config_path: Path, capsys: pytest.CaptureFixture[str], served: list[dict[str, Any]]) -> str:
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert out.startswith("refusing to start: ")
+    assert out.count("\n") == 1
+    assert OIDC_SECRET not in out
+    assert PASSWORD not in out
+    assert served == []
+    return out
+
+
+@pytest.mark.parametrize("flag", [None, "", "   ", "on", "ON", " On "])
+def test_password_login_is_on_when_the_flag_is_unset_blank_or_on(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    served: list[dict[str, Any]],
+    flag: str | None,
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    if flag is not None:
+        monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", flag)
+
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_OK
+
+    (call,) = served
+    assert call["password"] == PASSWORD
+    assert call["oidc"] is None
+
+
+@pytest.mark.parametrize("flag", ["off", "OFF", " OFF ", "Off"])
+def test_password_login_off_with_single_sign_on_serves_without_a_password(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    served: list[dict[str, Any]],
+    flag: str,
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", flag)
+    _set_oidc(monkeypatch)
+
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_OK
+
+    (call,) = served
+    assert call["password"] is None
+    assert call["oidc"].issuer == OIDC_ENV["LIKEARR_OIDC_ISSUER"]
+    assert call["oidc"].client_secret == OIDC_SECRET
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_password_counts_as_unset_with_password_login_off(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    served: list[dict[str, Any]],
+    blank: str,
+) -> None:
+    """Compose sets an empty env-file line to an empty string."""
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", blank)
+    _set_oidc(monkeypatch)
+
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_OK
+
+    assert served[0]["password"] is None
+
+
+@pytest.mark.parametrize("flag", ["no", "false", "0", "disabled", "of"])
+def test_an_invalid_password_login_flag_refuses_naming_it(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+    flag: str,
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", flag)
+
+    out = _refused(config_path, capsys, served)
+
+    assert "LIKEARR_UI_PASSWORD_LOGIN must be on or off" in out
+
+
+def test_password_login_off_with_a_password_set_refuses_naming_on(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+) -> None:
+    """There is never a password that is set but ignored."""
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    _set_oidc(monkeypatch)
+
+    out = _refused(config_path, capsys, served)
+
+    assert (
+        "password login is off but LIKEARR_UI_PASSWORD is set: set LIKEARR_UI_PASSWORD_LOGIN=on to use the "
+        "password, or remove it"
+    ) in out
+
+
+def test_password_login_off_without_single_sign_on_refuses(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+
+    out = _refused(config_path, capsys, served)
+
+    assert "LIKEARR_UI_PASSWORD_LOGIN is off" in out
+    for name in OIDC_ENV:
+        assert name in out
+    assert "LIKEARR_UI_PASSWORD_LOGIN=on" in out
+
+
+def test_password_login_on_with_single_sign_on_but_no_password_refuses_pointing_at_off(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+) -> None:
+    """The half-done switch: an install moving to single sign-on deleted the password only."""
+    _set_oidc(monkeypatch)
+
+    out = _refused(config_path, capsys, served)
+
+    assert "LIKEARR_UI_PASSWORD is not set, and the web UI never runs without a password" in out
+    assert "or set LIKEARR_UI_PASSWORD_LOGIN=off for single sign-on only" in out
+
+
+def test_no_password_without_single_sign_on_does_not_suggest_turning_password_login_off(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+) -> None:
+    out = _refused(config_path, capsys, served)
+
+    assert "LIKEARR_UI_PASSWORD_LOGIN" not in out
+
+
+def test_a_short_password_refuses_even_with_single_sign_on(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", "Kw7vRbX2pLm9tQs")  # gitleaks:allow (a test value)
+    _set_oidc(monkeypatch)
+
+    out = _refused(config_path, capsys, served)
+
+    assert "LIKEARR_UI_PASSWORD is 15 characters; use at least 16" in out
+
+
+def test_both_sign_in_methods_pass_through(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    served: list[dict[str, Any]],
+) -> None:
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    _set_oidc(monkeypatch, LIKEARR_OIDC_PROVIDER_NAME="Authentik")
+
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_OK
+
+    (call,) = served
+    assert call["password"] == PASSWORD
+    assert call["oidc"].provider_name == "Authentik"
+    assert call["oidc"].allowed_groups == ("likearr-admins",)
+
+
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"LIKEARR_OIDC_CLIENT_SECRET": None}, "LIKEARR_OIDC_CLIENT_SECRET"),
+        ({"LIKEARR_OIDC_ISSUER": None, "LIKEARR_OIDC_CLIENT_ID": None}, "LIKEARR_OIDC_ISSUER, LIKEARR_OIDC_CLIENT_ID"),
+        ({"LIKEARR_OIDC_ALLOWED_GROUPS": ""}, "LIKEARR_OIDC_ALLOWED_GROUPS"),
+        ({"LIKEARR_OIDC_ISSUER": "http://auth.example.com/"}, "LIKEARR_OIDC_ISSUER must be"),
+        (
+            {"LIKEARR_OIDC_ISSUER": "https://auth.example.com/.well-known/openid-configuration"},
+            "LIKEARR_OIDC_ISSUER looks like a discovery URL",
+        ),
+        ({"LIKEARR_OIDC_ALLOWED_GROUPS": "*,admins"}, "LIKEARR_OIDC_ALLOWED_GROUPS must be"),
+        ({"LIKEARR_OIDC_PROVIDER_NAME": "x" * 41}, "LIKEARR_OIDC_PROVIDER_NAME must be"),
+    ],
+)
+def test_malformed_single_sign_on_settings_refuse(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    served: list[dict[str, Any]],
+    changes: dict[str, str | None],
+    named: str,
+) -> None:
+    import os
+
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    _set_oidc(monkeypatch, **changes)
+
+    out = _refused(config_path, capsys, served)
+
+    assert named in out
+    assert "LIKEARR_OIDC_CLIENT_SECRET" not in os.environ
+
+
+@pytest.mark.parametrize("flag", ["on", "nonsense"])
+def test_start_takes_the_client_secret_out_of_the_environment(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    served: list[dict[str, Any]],
+    flag: str,
+) -> None:
+    """Whether it starts or refuses, nothing it spawns can inherit the secret."""
+    import os
+
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD", PASSWORD)
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", flag)
+    _set_oidc(monkeypatch)
+
+    cli.main(["start", "-c", str(config_path)])
+
+    assert "LIKEARR_OIDC_CLIENT_SECRET" not in os.environ
+    assert "LIKEARR_UI_PASSWORD" not in os.environ
+
+
+def test_single_sign_on_only_without_a_public_url_refuses_to_start(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_context: None,
+    uvicorn_calls: list[dict[str, Any]],
+) -> None:
+    """A fresh install that is single sign-on only has to add `public_url` to the file by hand."""
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+    _set_oidc(monkeypatch)
+
+    assert cli.main(["start", "-c", str(config_path)]) == EXIT_ERROR
+
+    out = capsys.readouterr().out
+    assert "single sign-on needs [ui] public_url" in out
+    assert str(config_path) in out
+    assert OIDC_SECRET not in out
+    assert uvicorn_calls == []
+
+
+def test_single_sign_on_only_with_a_public_url_it_answers_to_serves(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_context: None,
+    uvicorn_calls: list[dict[str, Any]],
+) -> None:
+    import likearr.web.server as server_module
+
+    monkeypatch.setattr(server_module, "setup_logging", lambda _verbose: None)
+    monkeypatch.setenv("LIKEARR_UI_PASSWORD_LOGIN", "off")
+    monkeypatch.setenv("LIKEARR_ALLOWED_HOSTS", "likearr.example.com")
+    _set_oidc(monkeypatch)
+    path = tmp_path / "config.toml"
+    path.write_text(CONFIG.replace("[ui]\n", '[ui]\npublic_url = "https://likearr.example.com"\n'))
+
+    assert cli.main(["start", "-c", str(path)]) == EXIT_OK
+
+    assert len(uvicorn_calls) == 1

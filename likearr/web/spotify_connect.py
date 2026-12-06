@@ -83,6 +83,7 @@ __all__ = [
     "build_authorize",
     "exchange",
     "one_click_form_action",
+    "public_origin",
     "save",
 ]
 
@@ -273,21 +274,31 @@ def one_click_form_action(host_header: str, public_url: str) -> tuple[str, ...]:
     says nothing about the browser's. A missing port stands for 443, `public_url`'s own default;
     another port - likearr's own, reached across the LAN - is another origin. A wrong answer here
     either way costs only which of the two flows is shown: the Host header is the browser's own,
-    so spoofing it changes only the spoofer's response.
+    so spoofing it changes only the spoofer's response. The comparison is `public_origin`'s.
+    """
+    origin = public_origin(host_header, public_url)
+    return (SPOTIFY_ACCOUNTS_ORIGIN, origin) if origin else ()
+
+
+def public_origin(host_header: str, public_url: str) -> str | None:
+    """`public_url`'s origin (``https://host`` or ``https://host:port``) when `host_header` names
+    that same host and port, else ``None``.
+
+    The scheme is not compared (behind the TLS-terminating proxy likearr sees plain http), and a
+    missing port on either side stands for 443. An empty or unusual `public_url` never matches.
     """
     if not public_url:
-        return ()
+        return None
     try:
         parts = urllib.parse.urlsplit(public_url)
         want_port = parts.port
         asked = urllib.parse.urlsplit(f"//{host_header}")
         asked_port = asked.port
     except ValueError:
-        return ()
+        return None
     name = (parts.hostname or "").lower()
     if not _HOST_NAME.fullmatch(name) or parts.netloc.lower() not in {name, f"{name}:{want_port}"}:
-        return ()
+        return None
     if not asked.hostname or _host_and_port(asked.hostname, asked_port) != _host_and_port(name, want_port):
-        return ()
-    origin = f"https://{name}" if _host_and_port(name, want_port)[1] is None else f"https://{name}:{want_port}"
-    return (SPOTIFY_ACCOUNTS_ORIGIN, origin)
+        return None
+    return f"https://{name}" if _host_and_port(name, want_port)[1] is None else f"https://{name}:{want_port}"

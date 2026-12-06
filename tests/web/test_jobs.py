@@ -188,6 +188,22 @@ def test_the_child_never_inherits_the_ui_password(runner: JobRunner, monkeypatch
     assert runner.output(second.id).strip() == "passed-through"
 
 
+def test_the_child_never_inherits_the_single_sign_on_client_secret(
+    runner: JobRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`start` already takes it out of its own environment; this is the second layer."""
+    monkeypatch.setenv("LIKEARR_OIDC_CLIENT_SECRET", "client-secret-SENTINEL")
+    monkeypatch.setenv("LIKEARR_OIDC_CLIENT_ID", "passed-through")
+
+    first = runner.start("explain", ["env", "LIKEARR_OIDC_CLIENT_SECRET"])
+    _finish(runner, first.id)
+    second = runner.start("explain", ["env", "LIKEARR_OIDC_CLIENT_ID"])
+    _finish(runner, second.id)
+
+    assert runner.output(first.id).strip() == "<unset>"
+    assert runner.output(second.id).strip() == "passed-through"
+
+
 def test_only_one_job_runs_at_a_time(runner: JobRunner) -> None:
     first = runner.start("explain", ["sleep", "5"])
     try:

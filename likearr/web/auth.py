@@ -1,10 +1,16 @@
-"""Access control for `likearr start`: one shared password, and a same-origin rule under it.
+"""Access control for `likearr start`: a shared password, single sign-on, or both, and a
+same-origin rule under them.
 
 The UI has a button that can unmonitor hundreds of albums, and every host on the LAN can reach
 its port directly over plain http, so it authenticates for itself:
 
-- **One password**, ``LIKEARR_UI_PASSWORD``, compared in constant time. The server refuses to
-  start without it, or with one shorter than 16 characters - there is no open mode to fall back to.
+- **A password**, ``LIKEARR_UI_PASSWORD``, compared in constant time, while password login is on
+  (``LIKEARR_UI_PASSWORD_LOGIN``, on unless set to off). The server refuses to start with it on and
+  no password, or one shorter than 16 characters - there is no open mode to fall back to.
+- **Single sign-on** (OpenID Connect), when the ``LIKEARR_OIDC_`` variables are set: see
+  `web.oidc` and `web.routes.oidc`. Its sessions last 12 hours (`signed_in`). With password login
+  off it is the only way in, and ``POST /login`` is not registered at all.
+- **One gate**, `AuthGateMiddleware`, decides every route for both methods.
 - **A signed session cookie** after login: ``HttpOnly``, ``SameSite=Strict``, and ``Secure``
   whenever the request arrived over https. Its signing key is made at startup, so a restart
   logs everyone out; for a one-user admin page that is a feature, and there is no key to keep.
@@ -38,7 +44,7 @@ import logging
 import time
 import urllib.parse
 from collections import deque
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Mapping, MutableMapping, Sequence
 from typing import Any
 
 from likearr.config import ALLOWED_HOSTS_ENV
@@ -54,6 +60,7 @@ __all__ = [
     "SecurityHeadersMiddleware",
     "content_security_policy",
     "cross_origin_allowed",
+    "host_allowed",
     "password_matches",
     "refused_host_message",
     "signed_in",
@@ -71,7 +78,7 @@ MAX_BODY_BYTES = 1024 * 1024
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-_OPEN_PATHS = frozenset({"/login", "/healthz", "/spotify/callback", "/favicon.ico"})
+_OPEN_PATHS = frozenset({"/login", "/healthz", "/spotify/callback", "/favicon.ico", "/oidc/start", "/oidc/callback"})
 """The paths that answer without a session, matched exactly; `/static/` (`_OPEN_PREFIX`) is open
 too, matched as a prefix. The login form and the container healthcheck need none by design;
 `/spotify/callback` is reached by a cross-site GET redirect from Spotify that never carries the
@@ -80,7 +87,10 @@ too, matched as a prefix. The login form and the container healthcheck need none
 cookie for every route. `/favicon.ico` is what a browser asks for on its own, ignoring the
 `<link rel="icon">` in the page head - without this entry a logged-out visitor's request for it
 303s to `/login` instead of getting the icon. A prefix match would also open "/loginx" and any
-later route that happens to start the same way."""
+later route that happens to start the same way. `/oidc/start` and `/oidc/callback` are single
+sign-on, which an anonymous visitor starts and the provider ends by a cross-site redirect; both are
+registered only when single sign-on is configured, and the callback binds itself to the browser
+that started it with a signed cookie (see `web.routes.oidc`)."""
 
 _OPEN_PREFIX = "/static/"
 """The stylesheet and script the login form needs. A mount, so it is matched as a prefix."""
@@ -91,13 +101,41 @@ Send = Callable[[MutableMapping[str, Any]], Any]
 ASGIApp = Callable[[Scope, Receive, Send], Any]
 
 
-def signed_in(session: Mapping[str, Any], generation: str) -> bool:
-    """Whether `session` is a logged-in one of the current `generation`."""
-    return session.get(SESSION_KEY) is True and session.get(GENERATION_KEY) == generation
+METHOD_KEY = "method"
+"""How the session signed in: `METHOD_OIDC` for single sign-on. A password session has none."""
+METHOD_OIDC = "oidc"
+AUTH_AT_KEY = "auth_at"
+"""When a single sign-on session signed in, as integer epoch seconds (the cookie is JSON)."""
+ISS_KEY = "iss"
+SUB_KEY = "sub"
+NAME_KEY = "name"
+"""The provider's ``preferred_username``, sanitised: for display and logs only, never identity."""
+
+OIDC_SESSION_S = 12 * 3600
+"""How long a single sign-on session lasts. Signing in again is silent while the provider's own
+session lives, and someone removed in the provider loses access within this."""
+
+
+def signed_in(session: Mapping[str, Any], generation: str, now: float) -> bool:
+    """Whether `session` is a logged-in one of the current `generation` at `now` (epoch seconds).
+
+    A single sign-on session also needs an `AUTH_AT_KEY` no later than `now` and less than
+    `OIDC_SESSION_S` before it. A password session lasts as long as its cookie."""
+    if session.get(SESSION_KEY) is not True or session.get(GENERATION_KEY) != generation:
+        return False
+    if session.get(METHOD_KEY) != METHOD_OIDC:
+        return True
+    auth_at = session.get(AUTH_AT_KEY)
+    if not isinstance(auth_at, int) or isinstance(auth_at, bool):
+        return False
+    return auth_at <= now < auth_at + OIDC_SESSION_S
 
 
 def password_matches(given: str, expected: str) -> bool:
-    """Constant-time comparison, so response timing says nothing about how much was right."""
+    """Constant-time comparison, so response timing says nothing about how much was right. An empty
+    `expected` (password login off) never matches anything."""
+    if not expected:
+        return False
     return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 
@@ -275,9 +313,11 @@ class AuthGateMiddleware:
     form instead of the form being swapped into a fragment. Anything else is a bare 401.
     """
 
-    def __init__(self, app: ASGIApp, generation: Callable[[], str]) -> None:
+    def __init__(self, app: ASGIApp, generation: Callable[[], str], now: Callable[[], float]) -> None:
+        """`now`: epoch seconds, for `signed_in`'s single sign-on expiry."""
         self.app = app
         self.generation = generation
+        self.now = now
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
@@ -287,7 +327,7 @@ class AuthGateMiddleware:
         if scope["type"] != "http" or scope["path"] in _OPEN_PATHS or scope["path"].startswith(_OPEN_PREFIX):
             await self.app(scope, receive, send)
             return
-        if signed_in(scope.get("session") or {}, self.generation()):
+        if signed_in(scope.get("session") or {}, self.generation(), self.now()):
             await self.app(scope, receive, send)
             return
         headers = _headers(scope)
@@ -327,6 +367,12 @@ def _is_ipv4(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def host_allowed(host: str, allowed_hosts: Collection[str], *, any_ipv4: bool) -> bool:
+    """Whether likearr answers to `host` (a Host header's part before the first ":"):
+    one of `allowed_hosts`, or with `any_ipv4` any IPv4 literal (see `AllowedHostMiddleware`)."""
+    return host in allowed_hosts or (any_ipv4 and _is_ipv4(host))
 
 
 def _sanitized(value: str) -> str:
@@ -406,7 +452,7 @@ class AllowedHostMiddleware:
         # app builds its URLs from the first, so judging any other would check a name it never uses.
         raw_host = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"host"), "")
         matched = raw_host.split(":", 1)[0]
-        if matched in self.allowed_hosts or (self.any_ipv4 and _is_ipv4(matched)):
+        if host_allowed(matched, self.allowed_hosts, any_ipv4=self.any_ipv4):
             await self.app(scope, receive, send)
             return
         message = refused_host_message(raw_host)
@@ -434,15 +480,19 @@ class SecurityHeadersMiddleware:
 
     A response that already carries a ``Content-Security-Policy`` keeps it: the pages with one-click
     Connect Spotify set `content_security_policy` with a wider `form-action`, and nothing else.
-    The other headers are added regardless.
+    A response that carries its own ``Referrer-Policy`` keeps that too: single sign-on's last page
+    sends ``no-referrer``. The other headers are added regardless.
     """
 
-    _CSP = (b"content-security-policy", content_security_policy().encode("ascii"))
     _HEADERS = [
         (b"x-frame-options", b"DENY"),
         (b"x-content-type-options", b"nosniff"),
+    ]
+    _DEFAULTS = [
+        (b"content-security-policy", content_security_policy().encode("ascii")),
         (b"referrer-policy", b"same-origin"),
     ]
+    """Added only when the route has not set its own."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -455,8 +505,8 @@ class SecurityHeadersMiddleware:
         async def send_wrapper(message: MutableMapping[str, Any]) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
-                if not any(name.lower() == self._CSP[0] for name, _ in headers):
-                    headers.append(self._CSP)
+                present = {name.lower() for name, _ in headers}
+                headers += [header for header in self._DEFAULTS if header[0] not in present]
                 message["headers"] = headers + self._HEADERS
             await send(message)
 

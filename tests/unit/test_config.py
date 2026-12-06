@@ -1586,6 +1586,36 @@ def test_a_ui_password_in_the_toml_points_at_its_env_var(tmp_path: Path) -> None
     assert not any("SECRET-SENTINEL" in e for e in config.ui.errors)
 
 
+@pytest.mark.parametrize(
+    ("key", "env"),
+    [
+        ("oidc_client_secret", "LIKEARR_OIDC_CLIENT_SECRET"),
+        ("oidc_issuer", "LIKEARR_OIDC_ISSUER"),
+        ("oidc_client_id", "LIKEARR_OIDC_CLIENT_ID"),
+        ("oidc_allowed_groups", "LIKEARR_OIDC_ALLOWED_GROUPS"),
+        ("oidc_provider_name", "LIKEARR_OIDC_PROVIDER_NAME"),
+        ("password_login", "LIKEARR_UI_PASSWORD_LOGIN"),
+    ],
+)
+def test_a_sign_in_key_in_ui_is_a_recorded_error_naming_its_env_var(tmp_path: Path, key: str, env: str) -> None:
+    """Recorded, never raised: a scheduled run still loads; `start` refuses on it."""
+    config = parse_config(_raw(ui={key: "VALUE-SENTINEL"}), base_dir=tmp_path)
+
+    (error,) = config.ui.errors
+    assert f"[ui] unknown key {key!r}" in error
+    assert f"set {env}" in error
+    assert "read only from the environment" in error
+    assert "VALUE-SENTINEL" not in error
+
+
+def test_another_oidc_key_in_ui_points_at_the_environment(tmp_path: Path) -> None:
+    config = parse_config(_raw(ui={"oidc_scopes": "openid"}), base_dir=tmp_path)
+
+    (error,) = config.ui.errors
+    assert "[ui] unknown key 'oidc_scopes'" in error
+    assert "LIKEARR_OIDC_" in error
+
+
 @pytest.mark.parametrize("cron", ["0 0 30 2 *", "0 0 31 4 *"])
 def test_a_cron_that_never_fires_is_refused(tmp_path: Path, cron: str) -> None:
     with pytest.raises(ConfigError, match=r"\[schedule\] cron .* never fires") as direct:
